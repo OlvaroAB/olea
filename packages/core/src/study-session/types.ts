@@ -61,11 +61,20 @@ export const SET_ASIDE_CONCEPT_REASONS = [
 export type SetAsideConceptReason = (typeof SET_ASIDE_CONCEPT_REASONS)[number];
 
 /**
- * Why a single instrument was set aside while its concept was not: `'cited-passage-changed'`,
- * `[D-330]`'s removal cause (a confirmed digest disagreement, or `[D-351]`'s revalidation still
- * pending), withheld at compose time or dropped from an already-open session at extend time.
+ * Why a single instrument was set aside while its concept was not:
+ *
+ * - `'cited-passage-changed'`: `[D-330]`'s removal cause (a confirmed digest disagreement, or
+ *   `[D-351]`'s revalidation still pending), withheld at compose time or dropped from an
+ *   already-open session at extend time;
+ * - `'concept-already-in-session'` (`[D-720]`): F2.17's per-session concept dedupe. Its concept is
+ *   already in this session through another instrument, which took the concept's one slot, so this
+ *   one waits for a later session (F2.17: it reviews late, it is not lost). Never listed inside the
+ *   final week, where F2.17 lifts the cap, and never for an instrument the session contains.
  */
-export const SET_ASIDE_INSTRUMENT_REASONS = ['cited-passage-changed'] as const;
+export const SET_ASIDE_INSTRUMENT_REASONS = [
+  'cited-passage-changed',
+  'concept-already-in-session',
+] as const;
 export type SetAsideInstrumentReason = (typeof SET_ASIDE_INSTRUMENT_REASONS)[number];
 
 export interface SetAsideCourse {
@@ -94,7 +103,8 @@ export interface SetAsideInstrument {
  *
  * Arrays are in the order the composer weighed them, never re-sorted by a reader's preference:
  * courses by id, concepts fill-level first (in session order) then selection-level (urgency
- * order) then containment (input order), instruments in session order.
+ * order) then containment (input order), instruments fill-level first then selection-level, each
+ * in session order.
  */
 export interface CompositionSetAside {
   readonly courses: readonly SetAsideCourse[];

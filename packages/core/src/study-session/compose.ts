@@ -374,7 +374,9 @@
  *   reads, untouched; the attribution re-reads the same three terms separately after the order
  *   is fixed, so no floating-point rewrite of the score can reach the sort.
  * - **`setAside`**: what the composition weighed and did not serve, each with why, by id, at the
- *   grain the composer decided at (a course, a concept, an instrument; see `./types.ts`).
+ *   grain the composer decided at (a course, a concept, an instrument; see `./types.ts`). Since
+ *   `[D-720]` that includes the instruments F2.17's per-concept cap held back in the fill, which
+ *   `./build.ts` returns beside its model for this account alone.
  *
  * The concept key each served instrument was composed under is no longer a fact this module
  * recovers from the outside: `./build.ts`'s fill now stamps it directly onto
@@ -418,7 +420,7 @@ import type { VaultPath } from '../vault/types.js';
 import { allocationSharesToSeconds } from './allocation-seconds.js';
 import {
   type BuildStudySessionInput,
-  buildStudySession,
+  buildStudySessionWithDeferrals,
   CONCEPT_SIZE_SECONDS_MULTIPLIER,
   type StudySessionItem,
   type StudySessionModel,
@@ -2891,7 +2893,9 @@ export interface ComposedStudySession {
    * fill's own: a selected concept no instrument of which got a slot (`'did-not-fit'`), or with
    * nothing to practise it (`'no-instruments'`). A selected concept whose instruments all sit in
    * the session under another concept is in the session, so it is not listed; one whose
-   * instruments were all withheld is listed at the instrument grain only. Optional for the same
+   * instruments were all withheld is listed at the instrument grain only. `[D-720]`: an instrument
+   * of a served concept that F2.17's cap held back is listed at the instrument grain as
+   * `'concept-already-in-session'`, under the concept that held it. Optional for the same
    * fixture reason; `buildComposedStudySession` always sets it.
    */
   readonly setAside?: CompositionSetAside;
@@ -3045,7 +3049,9 @@ export function buildComposedStudySession(
       : {}),
   });
 
-  const model = buildStudySession({
+  // `[D-720]`: the same fill `buildStudySession` runs, with what F2.17's cap held back returned
+  // beside the unchanged model (`./build.ts`'s `buildStudySessionWithDeferrals`).
+  const { model, conceptCapDeferrals } = buildStudySessionWithDeferrals({
     ...input,
     rows: composed.orderedRows,
     order: 'given',
@@ -3093,7 +3099,14 @@ export function buildComposedStudySession(
       ),
       ...selectionSetAside.concepts,
     ],
-    instruments: selectionSetAside.instruments,
+    // `[D-720]`: the fill's own first, as the concept grain orders them. No overlap with the
+    // selection's withheld instruments: those never reached the fill (`withholdInstruments`).
+    instruments: [
+      ...conceptCapDeferrals.map(
+        (deferral): SetAsideInstrument => ({ ...deferral, reason: 'concept-already-in-session' }),
+      ),
+      ...selectionSetAside.instruments,
+    ],
   };
 
   return {
@@ -3196,9 +3209,10 @@ export function extendComposedStudySession(
  *   itself (`previous`'s retained items keep theirs, `widened`'s appended items already carry
  *   theirs from the fill that built them), so there is no separate map to keep true here;
  * - `setAside`: the other courses as `previous` set them aside (the extension is pinned to the
- *   same course and does not re-weigh them); the wider composition's concepts and withheld
- *   instruments, less anything now in the session; plus every `previous` item this extension
- *   dropped under `[D-330]`, as `'cited-passage-changed'` (the only removal this function applies);
+ *   same course and does not re-weigh them); the wider composition's concepts and its withheld
+ *   or cap-held instruments (`[D-720]`), less anything now in the session; plus every `previous`
+ *   item this extension dropped under `[D-330]`, as `'cited-passage-changed'` (the only removal
+ *   this function applies);
  * - `groupingSignal`: `previous`'s, unchanged. F2.22 states the composition once, at the start,
  *   and an extension grows that same composition rather than restating it.
  *

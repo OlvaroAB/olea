@@ -1014,6 +1014,36 @@ function formatMatchOf(
  * assessments, no history) is an ordinary state with an honest answer.
  */
 export function buildStudySession(input: BuildStudySessionInput): StudySessionModel {
+  return buildStudySessionWithDeferrals(input).model;
+}
+
+/**
+ * `[D-720]`: one instrument F2.17's per-concept cap held back. Its row won the concept's one slot
+ * outside the final week, so the fill offered the row nothing further, and the finished session
+ * does not contain this instrument. `conceptKey` is the row that held it back, the key the fill
+ * walked it under.
+ */
+export interface ConceptCapDeferral {
+  readonly instrumentId: string;
+  readonly conceptKey: string;
+}
+
+/**
+ * {@link buildStudySession}'s fill, returning beside the model what F2.17's cap held back
+ * (`[D-720]`, `ol-egov.141.89.116.73`). The model is exactly the one {@link buildStudySession}
+ * returns; the deferrals are kept off it so that no surface reading the model changes. The
+ * composer (`./compose.ts`'s `buildComposedStudySession`) carries them into its account's
+ * instrument grain with their reason; nothing else reads them.
+ *
+ * Listed in fill order, each instrument once, under the first row that held it back. Read after
+ * the last pass, so an instrument another row went on to serve is never listed. A row inside its
+ * course's final week is not capped and lists nothing; an instrument held back by `[D-583]`
+ * (answered today) never reached a row's walk and is not listed either.
+ */
+export function buildStudySessionWithDeferrals(input: BuildStudySessionInput): {
+  readonly model: StudySessionModel;
+  readonly conceptCapDeferrals: readonly ConceptCapDeferral[];
+} {
   const { rows, instruments, budgetMinutes, durations, asOf } = input;
   const order = input.order ?? 'gapScore';
 
@@ -1385,20 +1415,43 @@ export function buildStudySession(input: BuildStudySessionInput): StudySessionMo
     });
   }
 
+  // `[D-720]`: what F2.17's cap held back — see `buildStudySessionWithDeferrals`'s doc. A row the
+  // cap closed (it won its slot, outside the final week) was skipped by every later pass before
+  // anything else was read, so each of its instruments the session does not contain was held back
+  // by the cap and by nothing else.
+  const conceptCapDeferrals: ConceptCapDeferral[] = [];
+  const deferredIds = new Set<string>();
+  for (const queue of queues) {
+    if (!queue.chose || queue.finalWeek) continue;
+    for (const record of queue.records) {
+      if (chosenInstrumentIds.has(record.instrumentId) || deferredIds.has(record.instrumentId)) {
+        continue;
+      }
+      deferredIds.add(record.instrumentId);
+      conceptCapDeferrals.push({
+        instrumentId: record.instrumentId,
+        conceptKey: queue.row.conceptKey,
+      });
+    }
+  }
+
   return {
-    asOf,
-    budgetMinutes,
-    budgetSeconds,
-    plannedSeconds: candidatePlannedSeconds + explainBackSeconds,
-    items,
-    explainBackItems,
-    leftOut,
-    leftOutInstrumentCount,
-    consideredRowCount: ordered.length,
-    formatPreference,
-    nextAssessment,
-    durationBasis: combinedDurationBasis(durations.basis, durations, explainBackItems),
-    focusConcept: input.focusConceptName ?? null,
+    model: {
+      asOf,
+      budgetMinutes,
+      budgetSeconds,
+      plannedSeconds: candidatePlannedSeconds + explainBackSeconds,
+      items,
+      explainBackItems,
+      leftOut,
+      leftOutInstrumentCount,
+      consideredRowCount: ordered.length,
+      formatPreference,
+      nextAssessment,
+      durationBasis: combinedDurationBasis(durations.basis, durations, explainBackItems),
+      focusConcept: input.focusConceptName ?? null,
+    },
+    conceptCapDeferrals,
   };
 }
 
