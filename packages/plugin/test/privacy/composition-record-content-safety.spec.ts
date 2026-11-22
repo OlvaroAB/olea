@@ -84,13 +84,13 @@ const ENUMS = {
   dedupeReason: ['format-match', 'recall-overdue'],
   setAsideCourseReason: ['another-course-chosen'],
   setAsideConceptReason: ['did-not-fit', 'no-instruments', 'yields-to-part'],
-  setAsideInstrumentReason: ['cited-passage-changed'],
+  setAsideInstrumentReason: ['cited-passage-changed', 'concept-already-in-session'],
 } as const;
 
 const TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 const CALENDAR_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** A record naming every branch this test wants exercised: a fresh compose, one set-aside of each grain, a ranked reason on its one served item. */
+/** A record naming every branch this test wants exercised: a fresh compose, one set-aside of each grain (and one instrument for each instrument-grain reason), a ranked reason on its one served item. */
 function fixtureRecord(): CompositionRecord {
   return {
     schemaVersion: 1,
@@ -143,6 +143,12 @@ function fixtureRecord(): CompositionRecord {
           instrumentId: 'qa:key-synthetic-concept:2',
           conceptKey: 'key-synthetic-concept',
           reason: 'cited-passage-changed',
+        },
+        // `[D-720]`: held back by F2.17's per-concept cap, its concept served by the chosen item.
+        {
+          instrumentId: 'qa:key-synthetic-concept:3',
+          conceptKey: 'key-synthetic-concept',
+          reason: 'concept-already-in-session',
         },
       ],
     },
