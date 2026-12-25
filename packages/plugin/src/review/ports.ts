@@ -155,7 +155,7 @@ export interface RecordReviewInput {
  *
  * May reject after part of it is written. Calling it again with the same
  * `reviewEventId` finishes what is missing and writes nothing twice; the
- * answer then stands as it was first written, with its first time.
+ * answer keeps its first time, and says what she chose last.
  */
 export interface ReviewLogPort {
   recordReview(input: RecordReviewInput): Promise<void>;
@@ -393,13 +393,12 @@ export function createVaultReviewLogPort(
  * `createVaultSuspendPort` below for why the id alone was never
  * reconstructible after the fact.
  *
- * `ReviewSession` calls this port on every suspend, but **does not depend on
- * it for the in-session guarantee** — F2.6's suspend has two halves, and the
- * first, that a suspended item is not offered again for the rest of the
- * sitting, comes from `ReviewSession` removing the item from its own working
- * queue, which needs no persistence at all. This port is where the *durable*
- * half attaches — the item stays out of the queue on later days too, until it
- * is unsuspended.
+ * `ReviewSession` calls this port on every suspend. F2.6's suspend has two
+ * halves. The first, that a suspended item is not offered again for the rest
+ * of the sitting, comes from `ReviewSession` removing the item from its own
+ * working queue once this port has resolved; if it rejects, the item stays on
+ * screen. This port is where the *durable* half attaches — the item stays out
+ * of the queue on later days too, until it is unsuspended.
  */
 export interface SuspendPort {
   suspend(instrumentId: string, conceptIds: readonly string[]): Promise<void>;
