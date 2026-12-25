@@ -214,4 +214,32 @@ describe('buildPrivacyExportBundle (F7.4, ol-p6t01)', () => {
       expect(bundle.reviewLog.map((entry) => entry.eventId)).toContain('ev-2');
     },
   );
+
+  // PROTECTION. Input: two different notes under one id, or a line that cannot be read, in the
+  // log of her misconceptions. Result without it: she gets no export at all, or one that leaves
+  // the line out and does not say so.
+  it.each([
+    [
+      'two different entries under one id',
+      `${JSON.stringify({ ...MISCONCEPTION_EVENT, statement: 'Another statement.' })}\n`,
+      [],
+    ],
+    ['a line cut off', '{"schemaVersion":1,"kind":"obs', ['mc-1']],
+  ])(
+    'carries the exact text of a misconception-log file with %s (ol-egov.141.89.122.213.202.52)',
+    async (_what, tail, counted) => {
+      const path = misconceptionLogPath(TODAY, DEVICE_ID);
+      const content = `${JSON.stringify(MISCONCEPTION_EVENT)}\n${tail}`;
+      const vault = new MemoryVaultSource({
+        [path]: content,
+        [misconceptionLogPath(TODAY, 'device-2')]:
+          `${JSON.stringify({ ...MISCONCEPTION_EVENT, eventId: 'mc-2' })}\n`,
+      });
+
+      const bundle = await buildPrivacyExportBundle({ vault, deviceId: DEVICE_ID, today: TODAY });
+
+      expect(bundle.oleaFiles).toEqual([{ path, content }]);
+      expect(bundle.misconceptionLog.map((entry) => entry.eventId)).toEqual([...counted, 'mc-2']);
+    },
+  );
 });

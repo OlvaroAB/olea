@@ -233,7 +233,23 @@ export function createVaultMisconceptionStore(
           });
         }
 
-        return projectMisconceptionsFromAllSources(merged.events, mcqPicks);
+        // PROTECTION. Input: the note that a right answer moved a misconception, where the answer it
+        // names became "again" in the end or is not in the log. Result without it: a misconception
+        // fades on an answer she did not give. A note that names no answer counts as it always did.
+        const answered = new Set(
+          reviewEntries.flatMap((record) =>
+            record.kind === 'review' && record.rating !== 'again' ? [record.eventId] : [],
+          ),
+        );
+        const events = merged.events.filter(
+          (event) =>
+            event.kind !== 'resolution-evidence' ||
+            event.evidenceKind !== 'recall' ||
+            event.originReviewEventId === null ||
+            answered.has(event.originReviewEventId),
+        );
+
+        return projectMisconceptionsFromAllSources(events, mcqPicks);
       } catch {
         // "Could not read the vault" is not "no misconceptions" — same
         // honest-absence posture every other `today/data-source.ts` source

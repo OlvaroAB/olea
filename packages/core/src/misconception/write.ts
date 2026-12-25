@@ -12,6 +12,7 @@
 
 import { withPathQueue } from '../vault/path-queue.js';
 import type { VaultPath, VaultSource } from '../vault/types.js';
+import { writeAndLook } from '../vault/write-and-look.js';
 import { misconceptionLogPath } from './path.js';
 import type { MisconceptionEvent } from './types.js';
 
@@ -56,7 +57,7 @@ export async function appendMisconceptionEvent(
     const existing = (await vault.exists(path)) ? await vault.read(path) : '';
     const needsSeparator = existing.length > 0 && !existing.endsWith('\n');
     const prefix = needsSeparator ? `${existing}\n` : existing;
-    await vault.write(path, prefix + line);
+    await writeAndLook(vault, path, prefix + line);
   });
 
   return { event, path };
