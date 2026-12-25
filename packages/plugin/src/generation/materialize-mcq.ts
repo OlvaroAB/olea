@@ -286,6 +286,7 @@ import {
 } from './demand-target.js';
 import { recordDraftedForConcept, sourceRevisionMatches } from './home-note.js';
 import { draftInputNotesHold, type InputNote } from './input-notes.js';
+import { assertNoteTarget } from './note-target.js';
 import type { DraftQuestion } from './types.js';
 
 export interface MaterializeAcceptedDraftInput {
@@ -523,6 +524,8 @@ export async function materializeAcceptedDraft(
   input: MaterializeAcceptedDraftInput,
   deps: MaterializeAcceptedDraftDeps = {},
 ): Promise<MaterializeAcceptedDraftResult> {
+  // Before the first read: this function writes the file back as text (INV-2, INV-6).
+  assertNoteTarget(input.sourcePath, 'materializeAcceptedDraft');
   const source = await vault.read(input.sourcePath);
 
   // `ol-0r92.87`'s stale-input guard — see the module doc's own section.

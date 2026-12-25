@@ -223,6 +223,25 @@ describe('presentedPassageDigest ([D-358])', () => {
     expect(Object.hasOwn(second ?? {}, 'presentedPassageDigest')).toBe(false);
   });
 
+  it('never carries one showing’s digest to a later showing whose check read no passage', async () => {
+    // The same question twice, so matching on the instrument id cannot tell the showings apart:
+    // only clearing what the last showing held does.
+    const { vault, check } = await anchored();
+    let showings = 0;
+    const firstShowingOnly: typeof check = (id, onPassageVerified) => {
+      showings += 1;
+      return check(id, showings === 1 ? onPassageVerified : undefined);
+    };
+    const session = new ReviewSession(
+      deps(vault, { queue: [mcq('q1'), mcq('q1')], checkSourceAtPresentation: firstShowingOnly }),
+    );
+    await session.start();
+    await answer(session);
+    await answer(session);
+    const written = await reviews(vault);
+    expect(written.map((r) => Object.hasOwn(r, 'presentedPassageDigest'))).toEqual([true, false]);
+  });
+
   it('a session opened afresh reads the passage again, and withholds a changed one', async () => {
     const { vault, check } = await anchored();
     const first = new ReviewSession(

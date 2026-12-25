@@ -262,6 +262,7 @@ import {
   assertInputNotesUnchanged,
   StaleSourceRevisionError,
 } from './materialize-mcq.js';
+import { assertNoteTarget } from './note-target.js';
 import type { DraftCardContent } from './types.js';
 
 export { StaleSourceRevisionError };
@@ -388,6 +389,8 @@ export async function materializeAcceptedCardDraft(
   input: MaterializeAcceptedCardDraftInput,
   deps: MaterializeAcceptedCardDraftDeps = {},
 ): Promise<MaterializeAcceptedCardDraftResult> {
+  // Before the first read: this function writes the file back as text (INV-2, INV-6).
+  assertNoteTarget(input.sourcePath, 'materializeAcceptedCardDraft');
   const source = await vault.read(input.sourcePath);
 
   // `ol-0r92.87`'s stale-input guard — see the module doc. Checked before
