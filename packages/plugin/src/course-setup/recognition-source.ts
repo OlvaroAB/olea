@@ -48,9 +48,7 @@
  *   reading even though it still counts for `state`/`evidence`.
  *   `entriesResolvedByIdentity` below mirrors that private fold (six lines,
  *   duplicated across the owns boundary rather than widening `earlier-
- *   course-recognition.ts`'s export surface for this bead — the same
- *   precedent `today/data-source.ts`'s own `disputesFromFiles` states for
- *   itself). The map is then looked up by `buildEarlierCourseRecognitions`
+ *   course-recognition.ts`'s export surface for this bead). The map is then looked up by `buildEarlierCourseRecognitions`
  *   under exactly the identities its own `byConcept` fold produces (its own
  *   doc: "the reading is looked up under the link's surviving key").
  * - **Proven-invalid exclusion, dispute-aware.** `readReviewHistory` above

@@ -118,7 +118,6 @@
  * record at all.
  */
 
-import type { ReviewLogEntry } from 'olea-contracts';
 import {
   calendarDayFromLocalDate,
   type McqMisconceptionPick,
@@ -128,10 +127,11 @@ import {
   mergeMisconceptionEvents,
   misconceptionLogPath,
   parseMisconceptionLog,
-  parseReviewLog,
   projectInstrumentValidity,
   projectMisconceptionsFromAllSources,
   REVIEW_LOG_FOLDER,
+  type ReviewLogFileContent,
+  readReviewLogContents,
   reviewLogPath,
   type VaultSource,
 } from 'olea-core';
@@ -210,11 +210,11 @@ export function createVaultMisconceptionStore(
           today,
           probeDays,
         );
-        const reviewEntries: ReviewLogEntry[] = [];
+        const reviewFiles: ReviewLogFileContent[] = [];
         for (const path of reviewPaths) {
-          const content = await deps.vault.read(path);
-          reviewEntries.push(...parseReviewLog(content).records);
+          reviewFiles.push({ path, content: await deps.vault.read(path) });
         }
+        const reviewEntries = readReviewLogContents(reviewFiles).records;
         // `[D-338]` item 3, `ol-3ux7.5.57.104`: current readings exclude the defect. A pick
         // observed on an instrument the validity fold proves invalid (a standing rejection, a
         // defect suspension) counts in no current reading; the review log itself is untouched.

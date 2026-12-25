@@ -615,7 +615,14 @@ describe('the log is read from the vault when the caller does not supply it', ()
 
   it('no log at all reads as no history, not as an error', async () => {
     const history = await readReviewLogHistory(smallVault());
-    expect(history).toEqual({ entries: [], invalidLines: [], files: [] });
+    expect(history).toEqual({
+      entries: [],
+      disputes: [],
+      invalidLines: [],
+      files: [],
+      listedFiles: [],
+      unreadableFiles: [],
+    });
   });
 });
 

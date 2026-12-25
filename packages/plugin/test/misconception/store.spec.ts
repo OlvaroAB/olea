@@ -336,3 +336,24 @@ describe('createVaultMisconceptionStore', () => {
     });
   });
 });
+
+describe('createVaultMisconceptionStore — a repeated review-log event', () => {
+  // PROTECTION. Input: one wrong pick in two files. Result without it: it is
+  // counted as having happened twice.
+  it('counts one pick once', async () => {
+    const { vault } = fakeVault(
+      {
+        [reviewPath('2026-08-10', DEVICE)]: mcqObservedLine(),
+        [reviewPath('2026-08-10', OTHER_DEVICE)]: mcqObservedLine(),
+      },
+      { listSeesDotFolder: true },
+    );
+    const store = createVaultMisconceptionStore({
+      vault,
+      deviceId: DEVICE,
+      now: () => new Date('2026-08-10T12:00:00-04:00'),
+    });
+    const records = await store.load();
+    expect(records?.map((record) => record.occurrenceCount)).toEqual([1]);
+  });
+});

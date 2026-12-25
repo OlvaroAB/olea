@@ -52,7 +52,6 @@ import {
   type RegistryOverrides,
   type RelationSet,
   readConceptKeyCanonicalIndex,
-  readReviewLogFile,
   readReviewLogHistory,
   refreshStudyPlan,
   resolveAssessments,
@@ -3129,11 +3128,7 @@ export default class OleaPlugin extends Plugin {
    * contest-regrade queue's runner. `resolveContestedGradeAndRegrade`
    * (via `originalGradeEventIdFor`) only ever reads REVIEW-kind entries off
    * this — never disputes — so `readReviewLogHistory`'s own `entries`
-   * (`olea-core`) is already the exact shape needed; no widening of that
-   * function is required (it deliberately does not surface disputes — see
-   * its own module doc, and `registry/provider.ts`'s `disputesFromFiles`
-   * for the analogous gap on the dispute side, mirrored below for
-   * `findDisputeForContestRegrade`).
+   * (`olea-core`) is already the exact shape needed.
    */
   private async loadReviewLogEntriesForContestRegrade(
     vault: VaultSource,
@@ -3144,12 +3139,8 @@ export default class OleaPlugin extends Plugin {
 
   /**
    * `[D-360]`'s `loadDispute` dependency: finds the `DisputeLogRecord` a
-   * queued job's `disputeEventId` names. Re-reads exactly the files
-   * `readReviewLogHistory` already reports (its own `.files`) — no new
-   * discovery, no new merge policy — the same reuse `registry/provider.ts`'s
-   * `disputesFromFiles` documents for the identical "`readReviewLogHistory`
-   * drops disputes" gap, applied to a by-id lookup instead of a whole-set
-   * fold.
+   * queued job's `disputeEventId` names, among the disputes the one reading
+   * of her log returns.
    *
    * **Unreachable today.** `runner.ts`'s own gate returns before ever
    * calling this — activation is off, and (independently) `onload` above
@@ -3161,14 +3152,8 @@ export default class OleaPlugin extends Plugin {
     vault: VaultSource,
     disputeEventId: string,
   ): Promise<DisputeLogRecord | null> {
-    const { files } = await readReviewLogHistory(vault);
-    const reads = await Promise.all(files.map((path) => readReviewLogFile(vault, path)));
-    for (const read of reads) {
-      for (const dispute of read.disputes) {
-        if (dispute.eventId === disputeEventId) return dispute;
-      }
-    }
-    return null;
+    const { disputes } = await readReviewLogHistory(vault);
+    return disputes.find((dispute) => dispute.eventId === disputeEventId) ?? null;
   }
 
   /**

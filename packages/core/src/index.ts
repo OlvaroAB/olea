@@ -2717,6 +2717,8 @@ export {
   studiedConceptOf,
 } from './review-log/practice-explanation.js';
 export { readReviewLogFile } from './review-log/read.js';
+export type { ReviewLogFileContent, ReviewLogReading } from './review-log/reading.js';
+export { readReviewLogContents } from './review-log/reading.js';
 // F2.6's durable half (D-020): the suspended set is a projection folded from
 // the review log, never stored — see review-log/suspension.ts.
 export { isInstrumentSuspended, suspendedInstrumentIds } from './review-log/suspension.js';

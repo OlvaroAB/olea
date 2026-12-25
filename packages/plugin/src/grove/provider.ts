@@ -208,7 +208,6 @@ import {
   calendarDaysEndingOn,
   createFsrsScheduler,
   DEFAULT_COURSES_FOLDER,
-  type DisputeLogRecord,
   declaresTranscript,
   discoverEmbeddedSources,
   enumerateVaultInstruments,
@@ -230,7 +229,6 @@ import {
   projectRegisteredFiles,
   projectScopeReadings,
   readModelDecidedContainment,
-  readReviewLogFile,
   readReviewLogHistory,
   recordContainmentCorrection,
   resolveAssessments,
@@ -378,26 +376,6 @@ function instrumentCountsByNotePath(
     counts.set(record.notePath, (counts.get(record.notePath) ?? 0) + 1);
   }
   return counts;
-}
-
-/**
- * `[D-338]` item 2's proven-invalid fold, widened by `[D-338]`'s grade half
- * (`ol-egov.141.89.9.23`), needs `buildRegistryModel`'s `disputes` input to
- * see a contest resolved `corrected` at all — see that module's own doc for
- * why. `readReviewLogHistory` (`../../core/session/history.ts`) deliberately
- * does not surface dispute records — `../../core/review-log/parse.ts`'s own
- * doc says why — and `session/history.ts` sits outside this bead's `owns`,
- * so rather than widen it, this re-reads exactly the `files` that walk
- * already reported as read, matching `../registry/provider.ts`'s own
- * `disputesFromFiles` (duplicated rather than shared: different bead's
- * `owns`, and this is six lines).
- */
-async function disputesFromFiles(
-  vault: VaultSource,
-  files: readonly VaultPath[],
-): Promise<readonly DisputeLogRecord[]> {
-  const reads = await Promise.all(files.map((path) => readReviewLogFile(vault, path)));
-  return reads.flatMap((read) => read.disputes);
 }
 
 /**
@@ -786,7 +764,7 @@ export function createLocalGroveProvider(deps: CreateLocalGroveProviderDeps): Gr
         // finishes, so it is NOT part of the `Promise.all` below. Everything
         // else is independent and paid concurrently.
         const [
-          { entries, files },
+          { entries, disputes },
           enumeration,
           offerEvents,
           assessmentRecords,
@@ -825,15 +803,11 @@ export function createLocalGroveProvider(deps: CreateLocalGroveProviderDeps): Gr
         // persistence mechanism feeding the classification mechanism this
         // pipeline already had, never a second path.
         const registeredFiles = projectRegisteredFiles(entries);
-        // `disputesFromFiles` (`ol-egov.141.89.9.23`) re-reads the same
-        // `files` above — see that function's own doc — so `buildRegistryModel`
-        // below can fold a contest resolved `corrected` into the growth stage,
-        // not only a `rejected` verdict. Independent of `extractTier3Evidence`,
-        // so paid concurrently. So is the transcript read for F8.2's step two
-        // (`ol-egov.141.89.7.51`); the decks come back from tier 3 itself
-        // (`includeDerivedUnits`: the text it extracts anyway, not a second
-        // extraction).
-        const [tier3, disputes, transcriptMaterial] = await Promise.all([
+        // The transcript read for F8.2's step two (`ol-egov.141.89.7.51`) is
+        // independent of `extractTier3Evidence`, so paid concurrently; the decks
+        // come back from tier 3 itself (`includeDerivedUnits`: the text it
+        // extracts anyway, not a second extraction).
+        const [tier3, transcriptMaterial] = await Promise.all([
           extractTier3Evidence(deps.vault, {
             vocabulary,
             registeredFiles,
@@ -842,7 +816,6 @@ export function createLocalGroveProvider(deps: CreateLocalGroveProviderDeps): Gr
             // objectives note does (F8.1, `ol-egov.141.89.7.39`).
             binaryObjectivesAsObjectives: true,
           }),
-          disputesFromFiles(deps.vault, files),
           readTranscriptMaterial(deps.vault, DEFAULT_COURSES_FOLDER),
         ]);
         const stepTwoMaterial = [

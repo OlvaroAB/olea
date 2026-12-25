@@ -272,7 +272,6 @@ import {
   projectInstrumentValidity,
   projectRegisteredFiles,
   readInstrumentCitation,
-  readReviewLogFile,
   readReviewLogHistory,
   replaySchedulerStates,
   resolveAssessmentGroupingContext,
@@ -1018,23 +1017,6 @@ export async function resolveCitationPendingRevalidation(
 }
 
 /**
- * `[D-095]`/`[D-338]`'s corrected-contest validity fold (`ol-egov.141.89.9.69`) needs dispute
- * records to reach `composeOracleRanking`'s own `disputes` input — `readReviewLogHistory`
- * (`../../core/session/history.ts`) deliberately does not surface them (`../../core/review-
- * log/parse.ts`'s own doc says why). `session/history.ts` sits outside this bead's `owns`, so
- * rather than widen it, this re-reads exactly the `files` that walk already reported as read —
- * matching `../registry/provider.ts`'s and `../grove/provider.ts`'s own `disputesFromFiles`
- * (duplicated rather than shared: different bead's `owns`, and this is six lines).
- */
-async function disputesFromFiles(
-  vault: VaultSource,
-  files: readonly VaultPath[],
-): Promise<readonly DisputeLogRecord[]> {
-  const reads = await Promise.all(files.map((path) => readReviewLogFile(vault, path)));
-  return reads.flatMap((read) => read.disputes);
-}
-
-/**
  * `[D-371]` session half (`ol-egov.141.89.9.97`): per concept key, whether a correct quiz answer on
  * an instrument not proven invalid exists. The session's recognition credit used to read any past
  * success (the mastery join's `tiersSucceeded.recognition`); this removes only the answers on
@@ -1102,7 +1084,7 @@ export async function composeStudySessionForRequest(
   // `undefined` when `deps.readRankWeights` is absent, or a network call to
   // the Worker when it is present — same three-way discipline
   // `plan/provider.ts` and `gap/provider.ts` both use.
-  const [{ entries, files }, enumeration, options, passageRead] = await Promise.all([
+  const [{ entries, disputes }, enumeration, options, passageRead] = await Promise.all([
     readReviewLogHistory(deps.vault, { additionalPaths }),
     // `[D-357]`: the permanent concept key, the one her review log carries.
     enumerateVaultInstruments(deps.vault, { concepts: { stampConceptKeys: true } }),
@@ -1119,9 +1101,6 @@ export async function composeStudySessionForRequest(
   const passageChanges = passageChangesForReadings(passageRead, enumeration.records, entries, now);
   // `[D-500]`/`[D-539]` (`ol-egov.141.89.104.33`): see `readHoldWithholding`.
   const holds = await deps.readHoldWithholding?.({ records: enumeration.records, entries });
-  // `disputesFromFiles` re-reads the same `files` the walk above already reported (see its
-  // own doc) — a second, unavoidable pass, since `readReviewLogHistory` does not surface disputes.
-  const disputes = await disputesFromFiles(deps.vault, files);
 
   const { ranking, edges, mastery } = await composeOracleRanking({
     vault: deps.vault,

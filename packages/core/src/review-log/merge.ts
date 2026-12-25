@@ -36,11 +36,8 @@
  * does not care about) a device id may still pass a bare
  * `readonly ReviewLogEntry[]`, exactly as before this ruling — it is treated
  * as carrying the empty string, which reproduces the pre-ruling
- * `(instant, eventId)` order exactly. **Wiring real per-file device ids from
- * `./path.ts`/`read.ts` into every production caller is separate work**,
- * gated on `ol-yk1c` (multi-device *discovery* — which files exist to read —
- * is still open); this module accepting the tag is what makes that wiring
- * possible without a second signature change later.
+ * `(instant, eventId)` order exactly. `./reading.ts` tags each file it
+ * is given this way, and is what every reader of the files goes through.
  *
  * A duplicated `eventId` that reaches this function tagged with two
  * *different* device ids (the same event content already synced onto more

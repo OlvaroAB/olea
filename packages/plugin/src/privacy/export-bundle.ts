@@ -64,10 +64,10 @@ import {
   MISCONCEPTION_LOG_FOLDER,
   type MisconceptionEvent,
   mergeMisconceptionEvents,
-  mergeReviewLogRecords,
   parseMisconceptionLog,
-  parseReviewLog,
   REVIEW_LOG_FOLDER,
+  type ReviewLogFileContent,
+  readReviewLogContents,
   type VaultInstrumentRecord,
   type VaultPath,
   type VaultSource,
@@ -158,7 +158,7 @@ export async function buildPrivacyExportBundle(
   });
   const unreadableOleaPaths: VaultPath[] = [];
 
-  const reviewSources: ReviewLogEntry[][] = [];
+  const reviewFiles: ReviewLogFileContent[] = [];
   const misconceptionSources: MisconceptionEvent[][] = [];
   const oleaFiles: PrivacyExportFile[] = [];
   for (const path of layerPaths) {
@@ -168,14 +168,14 @@ export async function buildPrivacyExportBundle(
     if (content === null) {
       unreadableOleaPaths.push(path);
     } else if (isEventLogPath(path, REVIEW_LOG_FOLDER)) {
-      reviewSources.push([...parseReviewLog(content).records]);
+      reviewFiles.push({ path, content });
     } else if (isEventLogPath(path, MISCONCEPTION_LOG_FOLDER)) {
       misconceptionSources.push([...parseMisconceptionLog(content).events]);
     } else {
       oleaFiles.push({ path, content });
     }
   }
-  const reviewLog = mergeReviewLogRecords(...reviewSources).records;
+  const reviewLog = readReviewLogContents(reviewFiles).records;
   const misconceptionLog = mergeMisconceptionEvents(...misconceptionSources).events;
   const settings =
     deps.dataHost === undefined ? null : await readContentDerivedSettings(deps.dataHost);

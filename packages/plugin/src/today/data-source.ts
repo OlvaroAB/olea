@@ -121,16 +121,12 @@ import {
   type GroveCourseModel,
   HOLDING_CUT,
   isConceptPruned,
-  listFolder,
   loadCachedStudyPlan,
-  parseReviewLog,
   projectInstrumentValidity,
   projectRegisteredFiles,
-  REVIEW_LOG_FOLDER,
   type RegistryOverrides,
   type RhythmCourseInput,
   readCompositionLog,
-  readReviewLogFile,
   readReviewLogHistory,
   resolvedDisplayName,
   resolveTermBoundary,
@@ -239,17 +235,10 @@ export interface ReadReviewHistoryOptions {
 }
 
 /** Matches `<YYYY-MM-DD>.<deviceId>.jsonl` — the C5.2 file name, whoever wrote it. */
-const LOG_FILE_RE = /^(\d{4}-\d{2}-\d{2})\.[^/]+\.jsonl$/;
-
-function dayOfLogPath(path: VaultPath): CalendarDay | null {
-  const slash = path.lastIndexOf('/');
-  const name = slash === -1 ? path : path.slice(slash + 1);
-  return LOG_FILE_RE.exec(name)?.[1] ?? null;
-}
-
 /**
  * Every review-log entry her whole log names, from every device file the
- * host can actually see, plus this device's own regardless.
+ * host can actually see, plus this device's own regardless — each event once,
+ * in the one reading's order.
  *
  * **Whole-log, not windowed** (att.md item 4, `ol-egov.141.89.9.15`): this
  * used to stop at `windowDays` back, which fed `entries` into the mastery
@@ -268,87 +257,33 @@ export async function readReviewHistory(
 ): Promise<ReviewHistory> {
   const windowDays = options.windowDays ?? DEFAULT_STREAK_WINDOW_DAYS;
   const probeDays = options.probeDays ?? SCHEDULING_HISTORY_PROBE_DAYS;
-  const probeDaySet = new Set(calendarDaysEndingOn(options.today, probeDays));
-
-  const paths = new Set<VaultPath>();
-
-  // Other devices, where the host surfaces the folder at all — every log
-  // file the listing finds, whatever day it names.
-  //
-  // `listUnder` (ol-2zfj.44/`ol-2zfj.50`) is the PRIMARY path where the host
-  // implements it (`ObsidianSource`, real Obsidian): it walks
-  // `vault.adapter` directly, which is the only route that ever sees
-  // `.olea/reviews/` on that host — `list({ under })`, built on
-  // `vault.getFiles()`, never returns dot-prefixed paths there at all
-  // (`ol-yk1c`'s own finding). `FolderSource` needs no such primary path —
-  // this module's own doc already established `list({ under })` walks a
-  // dot-prefixed root correctly there — so a host without `listUnder` falls
-  // back to plain `list`, unchanged from before this bead. `olea-core`'s
-  // `listFolder` (`ol-egov.141.89.10.52`, `ol-egov.141.89.10.56`) is exactly
-  // this routing, shared with every core `.olea/` reader.
-  let listed: readonly VaultPath[] = [];
-  try {
-    listed = await listFolder(vault, REVIEW_LOG_FOLDER);
-  } catch {
-    // A host whose walk throws (a real adapter failure, or a plain host that
-    // refuses to list a dot-prefixed folder) is the expected degraded case,
-    // not an error condition — the probe below is the guaranteed path, and
-    // `discoveryDegraded` below is the honest signal that this happened.
-    listed = [];
-  }
-  for (const path of listed) {
-    if (dayOfLogPath(path) !== null) paths.add(path);
-  }
 
   // This device, by exact path — works on every host, listing or not.
   // `probeDays` back, the same `SCHEDULING_HISTORY_PROBE_DAYS`-bounded
   // whole-log fallback `createVaultInstrumentSource` and
   // `createVaultScopeSource` below already use for a host that cannot list
   // `.olea/reviews/` — not `windowDays`, which no longer bounds this read
-  // (see this function's own doc).
-  const ownPaths = new Set<VaultPath>();
-  for (const day of probeDaySet) {
-    const ownPath = reviewLogPath(day, deviceId);
-    paths.add(ownPath);
-    ownPaths.add(ownPath);
-  }
+  // (see this function's own doc). Other devices' files come from the folder
+  // listing, where the host surfaces it.
+  const ownPaths = new Set<VaultPath>(
+    calendarDaysEndingOn(options.today, probeDays).map((day) => reviewLogPath(day, deviceId)),
+  );
 
-  const entries: ReviewLogEntry[] = [];
-  const disputes: DisputeLogRecord[] = [];
-  let invalidLineCount = 0;
-  let ownDeviceHasHistory = false;
-  // Sorted so the result is stable across hosts with different enumeration
-  // orders; nothing downstream depends on order, but a stable answer is
-  // cheaper to debug than a nearly-stable one.
-  for (const path of [...paths].sort()) {
-    if (!(await vault.exists(path))) continue;
-    if (ownPaths.has(path)) ownDeviceHasHistory = true;
-    // `ol-egov.141.89.10.72`: a read failure on one already-`exists()`-confirmed file
-    // had no handler here — unlike the listing walk just above, which already treats
-    // its own failure as the expected degraded case rather than a crash. Left
-    // unguarded, this `vault.read()` could throw straight out of `loadTodayPanel`
-    // (called before either due-count path runs), taking the WHOLE panel down —
-    // including the due section — rather than letting `createVaultInstrumentSource`'s
-    // own "cannot count yet" signal be the one place a genuinely broken vault gets
-    // reported. Skipped like a file `exists()` had already said wasn't there: never a
-    // crash, and never a claim that this file (or the vault) has nothing due — that
-    // claim belongs to due-counting alone, never to this streak/mastery read.
-    let raw: string;
-    try {
-      raw = await vault.read(path);
-    } catch {
-      continue;
-    }
-    const parsed = parseReviewLog(raw);
-    entries.push(...parsed.records);
-    disputes.push(...parsed.disputes);
-    invalidLineCount += parsed.invalidLines.length;
-  }
+  // The same reading the session takes (`olea-core`'s `readReviewLogHistory`).
+  // `ol-egov.141.89.10.72`: one file that exists but cannot be read is left
+  // out rather than taking the whole panel down with it.
+  const history = await readReviewLogHistory(vault, {
+    additionalPaths: [...ownPaths],
+    skipUnreadableFiles: true,
+  });
+  const { entries, disputes } = history;
+  const invalidLineCount = history.invalidLines.length;
 
   // See `ReviewHistory.discoveryDegraded`'s doc: the raw listing (unfiltered
   // by window — a file outside it still proves the host can see the folder)
   // came back with nothing, yet this device's own probe found real history.
-  const discoveryDegraded = listed.length === 0 && ownDeviceHasHistory;
+  const discoveryDegraded =
+    history.listedFiles.length === 0 && history.files.some((path) => ownPaths.has(path));
 
   return { entries, disputes, windowDays, invalidLineCount, discoveryDegraded };
 }
@@ -1215,23 +1150,6 @@ function instrumentCountsByNotePath(
 }
 
 /**
- * `readReviewLogHistory` (`../../core/session/history.ts`) deliberately does
- * not surface dispute records — `../../core/review-log/parse.ts`'s own doc
- * says why — and `session/history.ts` sits outside this bead's `owns`, so
- * rather than widen it, this re-reads exactly the `files` that walk already
- * reported as read, matching `../registry/provider.ts`'s own
- * `disputesFromFiles` (duplicated rather than shared: different bead's
- * `owns`, and this is six lines).
- */
-async function disputesFromFiles(
-  vault: VaultSource,
-  files: readonly VaultPath[],
-): Promise<readonly DisputeLogRecord[]> {
-  const reads = await Promise.all(files.map((path) => readReviewLogFile(vault, path)));
-  return reads.flatMap((read) => read.disputes);
-}
-
-/**
  * The real scope source: one `buildGroveModel` call per running course, the
  * same per-course computation the grove screen runs — this module computes
  * no scope of its own, matching `olea-core`'s own `gap/scope-overview.ts`
@@ -1297,7 +1215,7 @@ export function createVaultScopeSource(deps: VaultScopeSourceDeps): TodayScopeSo
             ? new ObsidianGroveReadCompletenessStore(deps.settingsHost)
             : undefined;
 
-        const [{ entries, files }, enumeration, overrides, readCompletenessByCourse] =
+        const [{ entries, disputes }, enumeration, overrides, readCompletenessByCourse] =
           await Promise.all([
             readReviewLogHistory(deps.vault, { additionalPaths }),
             // `[D-357]`: keyed by the permanent concept key, the same key the trends source below
@@ -1327,14 +1245,7 @@ export function createVaultScopeSource(deps: VaultScopeSourceDeps): TodayScopeSo
         // source only through this event; without it the grove counted a past paper she
         // registered and this reading never did, two answers about the same course.
         const registeredFiles = projectRegisteredFiles(entries);
-        // `disputesFromFiles` re-reads the same `files` this walk already
-        // read — see that function's own doc for why `readReviewLogHistory`
-        // itself cannot supply this. Independent of `extractTier3Evidence`,
-        // so paid concurrently.
-        const [tier3, disputes] = await Promise.all([
-          extractTier3Evidence(deps.vault, { vocabulary, registeredFiles }),
-          disputesFromFiles(deps.vault, files),
-        ]);
+        const tier3 = await extractTier3Evidence(deps.vault, { vocabulary, registeredFiles });
 
         const materialPresence = buildMaterialPresence(
           enumeration.concepts,

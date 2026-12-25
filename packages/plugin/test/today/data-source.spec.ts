@@ -3112,3 +3112,47 @@ describe('F6.5(b) — the Today trends source reads the composition log (ol-egov
     });
   });
 });
+
+describe('readReviewHistory — the same reading the session takes', () => {
+  // PROTECTION. Input: one event in two files. Result without it: Today and the
+  // stamp written on each new answer count it as two answers.
+  it('reads an event that stands in two files once', async () => {
+    const line = reviewLine('2026-08-10', 'a');
+    const { vault } = fakeVault(
+      {
+        [logPath('2026-08-10', DEVICE)]: `${line}\n`,
+        [logPath('2026-08-10', 'olea-herphone01')]: `${line}\n${line}\n`,
+      },
+      { listSeesDotFolder: true },
+    );
+    const history = await readReviewHistory(vault, DEVICE, { today: '2026-08-10' });
+    expect(history.entries.map((entry) => entry.eventId)).toEqual(['a']);
+  });
+
+  it('puts two events of one instant on two devices in the order the session reads them', async () => {
+    const { vault } = fakeVault(
+      {
+        [logPath('2026-08-10', 'olea-aaa')]: `${reviewLine('2026-08-10', 'zzz')}\n`,
+        [logPath('2026-08-10', 'olea-bbb')]: `${reviewLine('2026-08-10', 'aaa')}\n`,
+      },
+      { listSeesDotFolder: true },
+    );
+    const today = await readReviewHistory(vault, 'olea-bbb', { today: '2026-08-10' });
+    const session = await readReviewLogHistory(vault);
+    expect(today.entries.map((entry) => entry.eventId)).toEqual(['zzz', 'aaa']);
+    expect(session.entries).toEqual(today.entries);
+  });
+
+  it('refuses two different events under one id, as the session does', async () => {
+    const { vault } = fakeVault(
+      {
+        [logPath('2026-08-10', DEVICE)]: `${reviewLine('2026-08-10', 'a')}\n`,
+        [logPath('2026-08-09', DEVICE)]: `${reviewLine('2026-08-09', 'a')}\n`,
+      },
+      { listSeesDotFolder: true },
+    );
+    await expect(readReviewHistory(vault, DEVICE, { today: '2026-08-10' })).rejects.toThrow(
+      /different content/,
+    );
+  });
+});
