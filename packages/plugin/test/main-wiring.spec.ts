@@ -123,6 +123,12 @@ describe('the Today panel refreshes after a review session closes — ol-h3wy', 
   });
 });
 
+describe('the citation rewrite’s suspend says why ([D-345])', () => {
+  it('records a changed source, never her own choice', () => {
+    expect(main).toMatch(/suspendPort\.suspend\(instrumentId, conceptIds, 'source-revision'\)/);
+  });
+});
+
 describe('every port the session needs is the real one', () => {
   it.each([
     ['reviewLog', /reviewLog:\s*createVaultReviewLogPort\(vault, deviceId, this\.now\)/],

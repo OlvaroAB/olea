@@ -194,6 +194,8 @@ export interface ReviewSessionDeps {
    */
   readonly checkSourceAtPresentation?: (
     instrumentId: string,
+    /** `[D-358]`: told the cited passage's digest when this check verified it and read clear. */
+    onPassageVerified?: (passageDigest: string) => void,
   ) => Promise<'clear' | 'check-failed' | 'suspended'>;
   /**
    * `ol-egov.141.89.5.73` ([D-515]): the presentation-time source-bytes check for a pending draft
@@ -657,6 +659,9 @@ export class ReviewSession {
   private mcqSelectedIndex: number | null = null;
   private wasUnsure = false;
   private presentedAtMs: number | null = null;
+  /** `[D-358]`: the passage verified for the question now shown; named so it cannot pass to another. */
+  private presentedPassage: { readonly instrumentId: string; readonly digest: string } | null =
+    null;
   private mcqIntervalLabel = '';
   /**
    * Instruments whose grade she has contested during this session, so the
@@ -1098,7 +1103,12 @@ export class ReviewSession {
     const item = this.items[this.index];
     if (item === undefined) return;
     this.items.splice(this.index, 1);
-    await this.deps.suspendPort.suspend(item.instrument.instrumentId, item.instrument.conceptIds);
+    // `[D-345]`: her suspend, with no defect found.
+    await this.deps.suspendPort.suspend(
+      item.instrument.instrumentId,
+      item.instrument.conceptIds,
+      'own-choice',
+    );
     await this.presentCurrent();
   }
 
@@ -1572,13 +1582,20 @@ export class ReviewSession {
       return;
     }
 
+    let verifiedDigest: string | undefined;
+
     // `[D-455]`/`[D-456]`: a changed-source check that was not answered sets this question aside
     // as could-not-check, never as an established change. Only a settled instrument has a
     // persisted fact to read (a pending draft has no instrument id yet).
     if (this.deps.checkSourceAtPresentation !== undefined && item.instrument.draftId === null) {
       let outcome: 'clear' | 'check-failed' | 'suspended';
       try {
-        outcome = await this.deps.checkSourceAtPresentation(item.instrument.instrumentId);
+        outcome = await this.deps.checkSourceAtPresentation(
+          item.instrument.instrumentId,
+          (passageDigest) => {
+            verifiedDigest = passageDigest;
+          },
+        );
       } catch {
         outcome = 'check-failed';
       }
@@ -1627,6 +1644,10 @@ export class ReviewSession {
     this.mcqIntervalLabel = '';
     this.pendingReview = null;
     this.presentedAtMs = this.deps.clock.now().getTime();
+    this.presentedPassage =
+      verifiedDigest === undefined
+        ? null
+        : { instrumentId: item.instrument.instrumentId, digest: verifiedDigest };
     this.phase = item.instrument.type === 'mcq' ? 'mcq-open' : 'front';
   }
 
@@ -1735,6 +1756,13 @@ export class ReviewSession {
       }
     }
 
+    // `[D-358]`: matched on `item`, the id it was shown under (`stamped` may carry a new one).
+    const shown = this.presentedPassage;
+    const presentedPassageDigest =
+      shown !== null && shown.instrumentId === item.instrument.instrumentId
+        ? shown.digest
+        : undefined;
+
     await this.deps.reviewLog.recordReview({
       instrument: stamped.instrument,
       rating,
@@ -1778,6 +1806,9 @@ export class ReviewSession {
       // Conditional spread, same `exactOptionalPropertyTypes` discipline as
       // `supportLevel` above.
       ...(stamped.compositionId !== undefined ? { compositionId: stamped.compositionId } : {}),
+      // Absent stays unknown. No `hintOpened` is passed: no review screen offers a hint, so
+      // nothing observes it (`[D-350]`).
+      ...(presentedPassageDigest !== undefined ? { presentedPassageDigest } : {}),
       // Row 48: the id a contest on this answer already named, when there was
       // one — the review lands under exactly that id and its content is what it
       // would have been without it. Absent for every review nobody contested

@@ -3608,7 +3608,9 @@ export default class OleaPlugin extends Plugin {
           this.ingestion === null
             ? Promise.resolve(undefined)
             : this.ingestion.engine.enqueue(input),
-        suspend: (instrumentId, conceptIds) => suspendPort.suspend(instrumentId, conceptIds),
+        // `[D-345]`: the only caller is a changed cited passage taking the revised path.
+        suspend: (instrumentId, conceptIds) =>
+          suspendPort.suspend(instrumentId, conceptIds, 'source-revision'),
         // `[D-536]`: a successor exists once a rewrite queued one (a queue job naming this
         // predecessor) or she accepted one (a succession record). Read at the moment a rewrite
         // would otherwise be repeated for a question she unsuspended.
