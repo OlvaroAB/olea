@@ -687,6 +687,10 @@ export class ReviewSession {
    * attempt to write one answer names one instrument.
    */
   private lastingInstrumentId: Promise<string> | null = null;
+  /** Which showing is on screen, counted up by `presentCurrent`; see {@link onThisQuestion}. */
+  private presentation = 0;
+  /** Ends when every tap so far has been written or has failed; never rejects. */
+  private taps: Promise<void> = Promise.resolve();
 
   private reviewedCount = 0;
   private readonly courseCodesSeen = new Set<string>();
@@ -872,7 +876,11 @@ export class ReviewSession {
    * step — `[D-097]`'s "answering it is accepting it, no added tap" — before
    * anything is recorded.
    */
-  async rate(rating: Rating): Promise<void> {
+  rate(rating: Rating): Promise<void> {
+    return this.onThisQuestion(() => this.writeRate(rating));
+  }
+
+  private async writeRate(rating: Rating): Promise<void> {
     if (this.phase !== 'reveal') return;
     const reviewEventId = this.eventIdOfThisAnswer();
     const item = await this.resolveDraftAt(this.index, 'accepted', true);
@@ -921,7 +929,11 @@ export class ReviewSession {
    * No-op — deliberately — for an ordinary, already-materialized item; the
    * header's regular "Edit note" button already covers that case.
    */
-  async acceptEditDraft(): Promise<void> {
+  acceptEditDraft(): Promise<void> {
+    return this.onThisQuestion(() => this.writeAcceptEditDraft());
+  }
+
+  private async writeAcceptEditDraft(): Promise<void> {
     const item = this.currentItem;
     if (item === null || item.instrument.draftId === null) return;
     const resolved = await this.resolveDraftAt(this.index, 'edited', false);
@@ -936,7 +948,11 @@ export class ReviewSession {
    * today's queue, same shape `removeMissingNote` already uses. No-op for an
    * ordinary item or an already-resolved draft.
    */
-  async rejectDraft(): Promise<void> {
+  rejectDraft(): Promise<void> {
+    return this.onThisQuestion(() => this.writeRejectDraft());
+  }
+
+  private async writeRejectDraft(): Promise<void> {
     const item = this.currentItem;
     if (item === null || item.instrument.draftId === null) return;
     await this.deps.draftAcceptPort.reject(item.instrument.draftId);
@@ -1010,7 +1026,11 @@ export class ReviewSession {
    * "no-op past an already-resolved draft" contract those two already
    * document, not a new one introduced here.
    */
-  async contestGrade(): Promise<void> {
+  contestGrade(): Promise<void> {
+    return this.onThisQuestion(() => this.writeContestGrade());
+  }
+
+  private async writeContestGrade(): Promise<void> {
     if (this.phase !== 'mcq-answered') return;
     const port = this.deps.gradeContestPort;
     if (port === undefined) return;
@@ -1058,7 +1078,11 @@ export class ReviewSession {
    * reject, splice the item out of the queue) before she ever reaches
    * `mcq-next` — this is reached only on passive accept.
    */
-  async mcqNext(): Promise<void> {
+  mcqNext(): Promise<void> {
+    return this.onThisQuestion(() => this.writeMcqNext());
+  }
+
+  private async writeMcqNext(): Promise<void> {
     if (this.phase !== 'mcq-answered') return;
     const reviewEventId = this.eventIdOfThisAnswer();
     const item = await this.resolveDraftAt(this.index, 'accepted', true);
@@ -1096,11 +1120,17 @@ export class ReviewSession {
     return this.reviewEventId;
   }
 
-  async suspend(): Promise<void> {
+  suspend(): Promise<void> {
+    return this.onThisQuestion(() => this.writeSuspend());
+  }
+
+  private async writeSuspend(): Promise<void> {
     const item = this.items[this.index];
     if (item === undefined) return;
-    this.items.splice(this.index, 1);
+    // PROTECTION. Input: a set-aside that was not saved, then any tap. Result without this order:
+    // the question is gone, and the tap lands on the next one, which she has not seen.
     await this.deps.suspendPort.suspend(item.instrument.instrumentId, item.instrument.conceptIds);
+    this.items.splice(this.index, 1);
     await this.presentCurrent();
   }
 
@@ -1383,14 +1413,22 @@ export class ReviewSession {
     });
   }
 
-  async skipMissingNote(): Promise<void> {
+  skipMissingNote(): Promise<void> {
+    return this.onThisQuestion(() => this.presentAfterSkipping());
+  }
+
+  private async presentAfterSkipping(): Promise<void> {
     if (this.phase !== 'note-missing') return;
     this.index += 1;
     await this.presentCurrent();
   }
 
   /** Removes the instrument from today's queue entirely (session-scoped, same as suspend — deleting the instrument record itself is a vault-write concern this view doesn't own). */
-  async removeMissingNote(): Promise<void> {
+  removeMissingNote(): Promise<void> {
+    return this.onThisQuestion(() => this.presentAfterRemoving());
+  }
+
+  private async presentAfterRemoving(): Promise<void> {
     if (this.phase !== 'note-missing') return;
     this.items.splice(this.index, 1);
     await this.presentCurrent();
@@ -1562,7 +1600,23 @@ export class ReviewSession {
     return item.instrument;
   }
 
+  /**
+   * Runs a tap that writes after the ones before it, and only while the question it was made on is
+   * still the one on screen: a tap made while another is being saved is heard if that save did not
+   * go through, and is nothing if it did, because she has then been moved on.
+   *
+   * PROTECTION. Input: two taps in quick succession. Result without it: both write, the session
+   * moves on twice, and she never sees the question in between or is taken to have answered it.
+   */
+  private onThisQuestion(tap: () => Promise<void>): Promise<void> {
+    const madeOn = this.presentation;
+    const run = this.taps.then(() => (madeOn === this.presentation ? tap() : undefined));
+    this.taps = run.catch(() => undefined);
+    return run;
+  }
+
   private async presentCurrent(): Promise<void> {
+    this.presentation += 1;
     this.reviewEventId = null;
     this.lastingInstrumentId = null;
     if (this.index >= this.items.length) {
@@ -1701,57 +1755,6 @@ export class ReviewSession {
       rating,
     });
 
-    // M2 resolution evidence (`ol-egov.141.89.6.32`, discovered-from
-    // `ol-egov.141.89.6.19`): a graded Q&A/cloze review counts as
-    // resolution evidence for a concept's open misconception per
-    // `decideResolutionEvidence` — never for `'mcq'` (that instrument type
-    // is unrepresentable in its candidate union; recognition never counts,
-    // M2/R7) and never for a failed ('again') recall (that function's own
-    // allowlist). The scored concept only (D-423, ruling row 24, ol-egov.141.89.9.76):
-    // a card that lists several topics demonstrates understanding of its first-listed
-    // topic, so a correct answer can resolve a misconception on that topic and never on a
-    // context topic (M2: resolution needs demonstrated understanding, not a passed related
-    // card). The same shared rule every other credit reader uses (`scoredConceptId`). Both ports are
-    // optional and absent by default (`ports.ts`): an absent lookup reads as
-    // "no open misconception known" (the pure decision then always returns
-    // `null`, its own fail-closed default), and an absent append port means
-    // a `null`-or-not verdict is simply never recorded — this block finds
-    // nothing to do either way, the same "simply cannot offer it" posture
-    // every other optional port in this method already has.
-    const scoredConcept = scoredConceptId(stamped.instrument.conceptIds);
-    if (
-      scoredConcept !== undefined &&
-      (stamped.instrument.type === 'qa' || stamped.instrument.type === 'cloze')
-    ) {
-      const conceptId = scoredConcept;
-      const hasOpenMisconceptionOnConcept =
-        this.deps.misconceptionLookup?.hasOpenMisconceptionOnConcept(conceptId) ?? false;
-      const evidenceKind = decideResolutionEvidence({
-        source: 'recall',
-        conceptId,
-        instrumentType: stamped.instrument.type,
-        rating,
-        hasOpenMisconceptionOnConcept,
-      });
-      if (evidenceKind !== null && this.deps.resolutionEvidenceAppend !== undefined) {
-        const event = buildResolutionEvidenceEvent({
-          conceptId,
-          evidenceKind,
-          originInstrumentId: stamped.instrument.instrumentId,
-          // `ReviewLogPort.recordReview` below returns `Promise<void>`,
-          // never the review record's own `eventId` — unlike `[D-202]`'s
-          // misconception-observed append, which lives INSIDE
-          // `createVaultReviewLogPort` for exactly the reason that only
-          // the port itself sees the record it just wrote. This class has
-          // no review-log event id to attach; `null` is the honest value,
-          // never a fabricated one.
-          originReviewEventId: null,
-          timestamp: isoWithLocalOffset(now),
-        });
-        await this.deps.resolutionEvidenceAppend.appendResolutionEvidence(event);
-      }
-    }
-
     await this.deps.reviewLog.recordReview({
       instrument: stamped.instrument,
       rating,
@@ -1799,6 +1802,53 @@ export class ReviewSession {
       // it, and the id a second attempt at this write is recognised by.
       reviewEventId,
     });
+
+    // M2 resolution evidence (`ol-egov.141.89.6.32`, discovered-from
+    // `ol-egov.141.89.6.19`): a graded Q&A/cloze review counts as
+    // resolution evidence for a concept's open misconception per
+    // `decideResolutionEvidence` — never for `'mcq'` (that instrument type
+    // is unrepresentable in its candidate union; recognition never counts,
+    // M2/R7) and never for a failed ('again') recall (that function's own
+    // allowlist). The scored concept only (D-423, ruling row 24, ol-egov.141.89.9.76):
+    // a card that lists several topics demonstrates understanding of its first-listed
+    // topic, so a correct answer can resolve a misconception on that topic and never on a
+    // context topic (M2: resolution needs demonstrated understanding, not a passed related
+    // card). The same shared rule every other credit reader uses (`scoredConceptId`). Both ports are
+    // optional and absent by default (`ports.ts`): an absent lookup reads as
+    // "no open misconception known" (the pure decision then always returns
+    // `null`, its own fail-closed default), and an absent append port means
+    // a `null`-or-not verdict is simply never recorded — this block finds
+    // nothing to do either way, the same "simply cannot offer it" posture
+    // every other optional port in this method already has.
+    // PROTECTION. Input: a right answer that was not saved, then "again". Result if this came before
+    // the answer: the misconception fades on an answer that is not in her log. It names the answer
+    // it rests on, so that a reader can look whether that answer counts.
+    const scoredConcept = scoredConceptId(stamped.instrument.conceptIds);
+    if (
+      scoredConcept !== undefined &&
+      (stamped.instrument.type === 'qa' || stamped.instrument.type === 'cloze')
+    ) {
+      const conceptId = scoredConcept;
+      const hasOpenMisconceptionOnConcept =
+        this.deps.misconceptionLookup?.hasOpenMisconceptionOnConcept(conceptId) ?? false;
+      const evidenceKind = decideResolutionEvidence({
+        source: 'recall',
+        conceptId,
+        instrumentType: stamped.instrument.type,
+        rating,
+        hasOpenMisconceptionOnConcept,
+      });
+      if (evidenceKind !== null && this.deps.resolutionEvidenceAppend !== undefined) {
+        const event = buildResolutionEvidenceEvent({
+          conceptId,
+          evidenceKind,
+          originInstrumentId: stamped.instrument.instrumentId,
+          originReviewEventId: reviewEventId,
+          timestamp: isoWithLocalOffset(now),
+        });
+        await this.deps.resolutionEvidenceAppend.appendResolutionEvidence(event);
+      }
+    }
 
     // Called directly (rather than through `previewSingleInterval`) because
     // F2.12 needs the resulting `SchedulerState.lapses` this same call

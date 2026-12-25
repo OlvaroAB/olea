@@ -3,11 +3,12 @@
  * in her review log (`ol-egov.141.89.122.213.202.68`). The two real writers and
  * the one real reading over one in-memory vault. Synthetic fixtures only.
  */
-import { readReviewLogHistory, reviewLogPath, type VaultPath } from 'olea-core';
+import { readReviewLogHistory, reviewLogPath } from 'olea-core';
 import { describe, expect, it } from 'vitest';
 import { createVaultGradeContestPort } from '../../src/review/contest.js';
 import { createVaultReviewLogPort } from '../../src/review/ports.js';
 import { ReviewSession, type ReviewSessionDeps } from '../../src/review/session.js';
+import { failingVault } from './failing-vault.js';
 import {
   fakeDraftAcceptPort,
   fakeEditPort,
@@ -19,7 +20,7 @@ import {
   qaFixture,
   queueItem,
 } from './fixtures.js';
-import { type MemoryVault, memoryVault } from './memory-vault.js';
+import type { MemoryVault } from './memory-vault.js';
 
 const DEVICE = 'device-1';
 const CONTESTED_AT = '2026-08-21T09:00:00+02:00';
@@ -38,34 +39,6 @@ const QUIZ = mcqFixture({
     },
   ],
 });
-
-interface FailingVault extends MemoryVault {
-  /** The next write whose new text names `text` throws, once. `landed` keeps its bytes all the same. */
-  failNextWriteNaming(text: string, landed?: 'landed'): void;
-}
-
-function failingVault(): FailingVault {
-  const base = memoryVault();
-  let armed: { text: string; landed: boolean } | null = null;
-  return {
-    ...base,
-    read: (path) => base.read(path),
-    readBinary: (path) => base.readBinary(path),
-    failNextWriteNaming(text, landed) {
-      armed = { text, landed: landed === 'landed' };
-    },
-    async write(path: VaultPath, content: string) {
-      const added = content.slice((base.contentOf(path) ?? '').length);
-      if (armed !== null && added.includes(armed.text)) {
-        const { landed } = armed;
-        armed = null;
-        if (landed) await base.write(path, content);
-        throw new Error('vault write failed');
-      }
-      await base.write(path, content);
-    },
-  };
-}
 
 function sessionOver(
   vault: MemoryVault,
@@ -143,19 +116,17 @@ describe('Next tapped again after a write that failed', () => {
   });
 
   // PROTECTION. Input: a write that reached the file and was reported as failed.
-  // Result without it: the retry writes the answer a second time.
-  it('writes a rated card once when the first write landed and still threw', async () => {
+  // Result without it: she stays on an answered question and answers it again.
+  it('goes on when the write landed and still threw', async () => {
     const vault = failingVault();
-    const clock = fixedClock(FIRST_TAP);
-    const session = sessionOver(vault, clock, { queue: [queueItem(qaFixture())] });
+    const session = sessionOver(vault, fixedClock(FIRST_TAP), { queue: [queueItem(qaFixture())] });
     await session.start();
     session.reveal();
     vault.failNextWriteNaming('"kind":"review"', 'landed');
-    await expect(session.rate('good')).rejects.toThrow('vault write failed');
-    clock.advance(20_000);
     await session.rate('good');
 
     expect((await readLog(vault)).reviews).toHaveLength(1);
+    expect(session.getViewModel().phase).toBe('complete');
   });
 
   // PROTECTION. Input: the retry comes after midnight, so it would go into the

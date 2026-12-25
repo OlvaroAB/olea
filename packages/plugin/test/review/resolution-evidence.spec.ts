@@ -75,9 +75,10 @@ describe('M2 resolution evidence — recall reviews', () => {
   it('a good recall on a concept with an open misconception appends one resolution-evidence event', async () => {
     const misconceptionLookup = fakeMisconceptionLookup(['concept-1']);
     const resolutionEvidenceAppend = fakeResolutionEvidenceAppend();
+    const reviewLog = fakeReviewLog();
     const item = queueItem(qaFixture({ conceptIds: ['concept-1'] }));
     const session = new ReviewSession(
-      baseDeps({ queue: [item], misconceptionLookup, resolutionEvidenceAppend }),
+      baseDeps({ queue: [item], misconceptionLookup, resolutionEvidenceAppend, reviewLog }),
     );
     await session.start();
     session.reveal();
@@ -91,7 +92,7 @@ describe('M2 resolution evidence — recall reviews', () => {
       conceptId: 'concept-1',
       evidenceKind: 'recall',
       originInstrumentId: 'inst-qa-1',
-      originReviewEventId: null,
+      originReviewEventId: reviewLog.calls[0]?.reviewEventId,
     });
   });
 
