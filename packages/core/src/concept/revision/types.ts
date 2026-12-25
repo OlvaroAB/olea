@@ -350,13 +350,22 @@ export interface ItemValidationJudgeVerdict {
 }
 
 /**
+ * What the port hands back: a verdict, or why there is none. `'cannot-tell'`
+ * is the judge's own answer. `'no-usable-reply'` is the port's report that
+ * nothing readable came. Neither says the item is sound.
+ */
+export type ItemValidationJudgeReply =
+  | ItemValidationJudgeVerdict
+  | { readonly noVerdict: 'cannot-tell' | 'no-usable-reply' };
+
+/**
  * The service seam `checkItemValidation` calls through — same shape
  * discipline as `RevisionJudgePort` above: declared rather than imported so
  * `olea-core` takes on no new dependency, kept in lockstep with its caller
  * by this doc comment rather than a shared import.
  */
 export interface ItemValidationJudgePort {
-  judge(input: ItemValidationJudgeInput): Promise<ItemValidationJudgeVerdict>;
+  judge(input: ItemValidationJudgeInput): Promise<ItemValidationJudgeReply>;
 }
 
 /**
@@ -389,6 +398,12 @@ export interface ItemValidationProposal {
  *   configured — mirrors `CitedPassageRevisionOutcome`'s own
  *   `'judge-unavailable'` arm: never fabricate a verdict, never silently
  *   drop the signal.
+ * - `'cannot-tell'` — the judge was asked and could not settle it.
+ * - `'no-usable-reply'` — the judge was asked and nothing usable came back: a
+ *   throw, an unreadable reply, or one that names a defect while suspecting
+ *   none.
+ * - `'suspected-without-kind'` — the judge suspects a fault and names no kind
+ *   F2.23 has a word for. Nothing is proposed to her ([D-890] is open).
  * - `'proposed'` — the judge suspects one of F2.23's five defect kinds. This
  *   is a PROPOSAL for her to confirm, not a decision; nothing about the
  *   item's weight, eligibility or growth stage moves as a result of this
@@ -398,4 +413,7 @@ export type ItemValidationOutcome =
   | { readonly kind: 'no-trigger' }
   | { readonly kind: 'not-suspected' }
   | { readonly kind: 'judge-unavailable' }
+  | { readonly kind: 'cannot-tell' }
+  | { readonly kind: 'no-usable-reply' }
+  | { readonly kind: 'suspected-without-kind' }
   | { readonly kind: 'proposed'; readonly proposal: ItemValidationProposal };

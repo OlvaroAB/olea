@@ -104,16 +104,6 @@ describe('checkItemValidation', () => {
     expect(outcome).toEqual({ kind: 'not-suspected' });
   });
 
-  it('reports not-suspected when the judge marks suspected but supplies no kind', async () => {
-    const outcome = await checkItemValidation(
-      baseMismatch,
-      judgeInput,
-      stubJudge({ suspected: true }),
-      clock,
-    );
-    expect(outcome).toEqual({ kind: 'not-suspected' });
-  });
-
   it('proposes one of the five defect kinds when the judge suspects a defect, and never decides it', async () => {
     const outcome = await checkItemValidation(
       baseMismatch,
@@ -152,5 +142,73 @@ describe('checkItemValidation', () => {
         'reason',
       ]);
     }
+  });
+});
+
+/**
+ * `ol-egov.141.103`: a check that did not settle the question must never read
+ * like a question somebody checked and found sound.
+ */
+describe('checkItemValidation — replies that settle nothing', () => {
+  async function outcomeOf(reply: unknown) {
+    const judge = { judge: async () => reply } as unknown as ItemValidationJudgePort;
+    return checkItemValidation(baseMismatch, judgeInput, judge, clock);
+  }
+
+  it('a judge that cannot tell has its own outcome', async () => {
+    expect(await outcomeOf({ noVerdict: 'cannot-tell' })).toEqual({ kind: 'cannot-tell' });
+  });
+
+  it('a port that reports no usable reply has its own outcome', async () => {
+    expect(await outcomeOf({ noVerdict: 'no-usable-reply' })).toEqual({ kind: 'no-usable-reply' });
+  });
+
+  it('a judge that throws is no usable reply', async () => {
+    const judge: ItemValidationJudgePort = {
+      judge: async () => {
+        throw new Error('coined failure');
+      },
+    };
+    expect(await checkItemValidation(baseMismatch, judgeInput, judge, clock)).toEqual({
+      kind: 'no-usable-reply',
+    });
+  });
+
+  it('a suspicion with no kind is kept and proposes nothing', async () => {
+    expect(await outcomeOf({ suspected: true, reason: 'coined' })).toEqual({
+      kind: 'suspected-without-kind',
+    });
+  });
+
+  it('a suspicion under a kind F2.23 has no word for proposes nothing', async () => {
+    expect(await outcomeOf({ suspected: true, kind: 'coined-other-kind' })).toEqual({
+      kind: 'suspected-without-kind',
+    });
+  });
+
+  it('a kind with no suspicion contradicts itself and is not read as sound', async () => {
+    expect(await outcomeOf({ suspected: false, kind: 'superseded-material' })).toEqual({
+      kind: 'no-usable-reply',
+    });
+  });
+
+  it('a null kind beside no suspicion is still not-suspected', async () => {
+    expect(await outcomeOf({ suspected: false, kind: null })).toEqual({ kind: 'not-suspected' });
+  });
+
+  it('a no-verdict word outranks a verdict sent beside it', async () => {
+    expect(
+      await outcomeOf({ noVerdict: 'cannot-tell', suspected: true, kind: 'superseded-material' }),
+    ).toEqual({ kind: 'cannot-tell' });
+  });
+
+  it.each([
+    ['nothing at all', undefined],
+    ['null', null],
+    ['a blank object', {}],
+    ['a word for the flag', { suspected: 'no' }],
+    ['an unknown no-verdict word', { noVerdict: 'coined' }],
+  ])('%s is no usable reply', async (_name, reply) => {
+    expect(await outcomeOf(reply)).toEqual({ kind: 'no-usable-reply' });
   });
 });

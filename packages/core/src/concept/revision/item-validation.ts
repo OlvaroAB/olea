@@ -39,6 +39,7 @@
 
 import type { Clock } from '../../ingestion/types.js';
 import type {
+  ItemDefectEvidenceKind,
   ItemValidationJudgeInput,
   ItemValidationJudgePort,
   ItemValidationOutcome,
@@ -46,6 +47,15 @@ import type {
   ItemValidationTriggerOutcome,
   SameClaimMismatchInput,
 } from './types.js';
+
+/** F2.23's five kinds as values: a port's reply is read at run time, and a type does not stop a sixth. */
+const DEFECT_KINDS: Readonly<Record<ItemDefectEvidenceKind, true>> = {
+  'key-conflicts-with-source': true,
+  'stem-satisfied-by-multiple-options': true,
+  'missing-central-assumption': true,
+  'corrupted-prompt-or-source': true,
+  'superseded-material': true,
+};
 
 /**
  * The precondition, and only the precondition: same claim, same day, harder
@@ -89,16 +99,45 @@ export async function checkItemValidation(
     return { kind: 'judge-unavailable' };
   }
 
-  const verdict = await judge.judge(judgeInput);
-  if (!verdict.suspected || verdict.kind === undefined) {
+  let reply: unknown;
+  try {
+    reply = await judge.judge(judgeInput);
+  } catch {
+    return { kind: 'no-usable-reply' };
+  }
+  return readReply(reply, trigger.suspectInstrumentId, clock);
+}
+
+/**
+ * PROTECTION. Input: a reply that settles nothing (cannot tell, blank,
+ * unreadable, a defect named but not suspected, a suspicion under no F2.23
+ * kind). Result without it: the item reads as checked and found sound, or she
+ * is asked to confirm a kind that does not exist. Only a plain
+ * `suspected: false` with no kind is `'not-suspected'`.
+ */
+function readReply(reply: unknown, instrumentId: string, clock: Clock): ItemValidationOutcome {
+  if (typeof reply !== 'object' || reply === null) {
+    return { kind: 'no-usable-reply' };
+  }
+  const { noVerdict, suspected, kind, reason } = reply as Record<string, unknown>;
+  if (noVerdict !== undefined) {
+    return { kind: noVerdict === 'cannot-tell' ? 'cannot-tell' : 'no-usable-reply' };
+  }
+  if (suspected === false && (kind === undefined || kind === null)) {
     return { kind: 'not-suspected' };
+  }
+  if (suspected !== true) {
+    return { kind: 'no-usable-reply' };
+  }
+  if (typeof kind !== 'string' || !Object.hasOwn(DEFECT_KINDS, kind)) {
+    return { kind: 'suspected-without-kind' };
   }
 
   const proposal: ItemValidationProposal = {
-    instrumentId: trigger.suspectInstrumentId,
-    kind: verdict.kind,
+    instrumentId,
+    kind: kind as ItemDefectEvidenceKind,
     at: clock.now(),
-    reason: verdict.reason,
+    reason: typeof reason === 'string' ? reason : undefined,
   };
   return { kind: 'proposed', proposal };
 }

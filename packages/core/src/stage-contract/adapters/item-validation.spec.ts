@@ -14,7 +14,7 @@ import type {
   SameClaimMismatchInput,
 } from '../../concept/revision/types.js';
 import type { Clock } from '../../ingestion/types.js';
-import { decisionEnvelopeProblems } from '../decision.js';
+import { decisionEnvelopeProblems, decisionWord } from '../decision.js';
 import type { StageSeamContext } from '../provenance.js';
 import { decisionFromItemValidation, ITEM_VALIDATION_VOCABULARY } from './item-validation.js';
 
@@ -77,6 +77,25 @@ describe('decisionFromItemValidation', () => {
       kind: 'unavailable',
       cause: 'not-configured',
     });
+  });
+
+  it('reads cannot-tell as undecided, never as a verdict', () => {
+    const decision = decisionFromItemValidation({ kind: 'cannot-tell' }, context);
+    expect(decision).toMatchObject({ kind: 'undecided', basis: 'abstained' });
+    expect(decisionEnvelopeProblems(decision, ITEM_VALIDATION_VOCABULARY)).toEqual([]);
+    expect(decision && decisionWord(ITEM_VALIDATION_VOCABULARY, decision)).toBe('cannot-tell');
+  });
+
+  it('reads no usable reply as unavailable', () => {
+    const decision = decisionFromItemValidation({ kind: 'no-usable-reply' }, context);
+    expect(decision).toMatchObject({ kind: 'unavailable', cause: 'call-failed' });
+    expect(decisionEnvelopeProblems(decision, ITEM_VALIDATION_VOCABULARY)).toEqual([]);
+  });
+
+  it('reads a suspicion with no kind as suspected, with no proposal', () => {
+    const decision = decisionFromItemValidation({ kind: 'suspected-without-kind' }, context);
+    expect(decision).toMatchObject({ kind: 'verdict', verdict: 'suspected', payload: null });
+    expect(decisionEnvelopeProblems(decision, ITEM_VALIDATION_VOCABULARY)).toEqual([]);
   });
 
   it('returns null when the precondition did not hold: no decision was asked for', async () => {

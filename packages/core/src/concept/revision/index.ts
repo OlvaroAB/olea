@@ -36,6 +36,7 @@ export type {
   ItemDefectEvidenceKind,
   ItemValidationJudgeInput,
   ItemValidationJudgePort,
+  ItemValidationJudgeReply,
   ItemValidationJudgeVerdict,
   ItemValidationOutcome,
   ItemValidationProposal,

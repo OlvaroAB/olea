@@ -454,7 +454,33 @@ describe('createItemValidationProposalReader', () => {
     expect(await listItemValidationConfirmationRecords(vault)).toEqual([]);
   });
 
-  it('never throws when a judge call rejects — reports no-trigger and leaves the store untouched', async () => {
+  it.each([
+    ['cannot-tell', { noVerdict: 'cannot-tell' }],
+    ['no-usable-reply', { noVerdict: 'no-usable-reply' }],
+    ['suspected-without-kind', { suspected: true }],
+  ] as const)('a %s answer is passed on and nothing is stored', async (kind, reply) => {
+    const vault = memoryVault();
+    await writeInstrumentCitation(vault, 'qa-1', { sourcePath: 'Courses/A/notes.md', page: 3 });
+    await writeInstrumentCitation(vault, 'mcq-1', { sourcePath: 'Courses/A/notes.md', page: 3 });
+    const entries: readonly ReviewLogEntry[] = [
+      review({ instrumentId: 'qa-1', instrumentType: 'qa', rating: 'good' }),
+    ];
+    const reader = createItemValidationProposalReader({
+      entries,
+      vault,
+      clock: fakeClock(0),
+      judge: { judge: vi.fn().mockResolvedValue(reply) },
+    });
+
+    const outcome = await reader(
+      justGraded({ instrumentId: 'mcq-1', instrumentType: 'mcq', rating: 'again' }),
+    );
+
+    expect(outcome).toEqual({ kind });
+    expect(await listItemValidationConfirmationRecords(vault)).toEqual([]);
+  });
+
+  it('never throws when a judge call rejects — reports no usable reply and leaves the store untouched', async () => {
     const vault = memoryVault();
     await writeInstrumentCitation(vault, 'qa-1', { sourcePath: 'Courses/A/notes.md', page: 3 });
     await writeInstrumentCitation(vault, 'mcq-1', { sourcePath: 'Courses/A/notes.md', page: 3 });
@@ -476,8 +502,9 @@ describe('createItemValidationProposalReader', () => {
       justGraded({ instrumentId: 'mcq-1', instrumentType: 'mcq', rating: 'again' }),
     );
 
-    expect(outcome).toEqual({ kind: 'no-trigger' });
+    expect(outcome).toEqual({ kind: 'no-usable-reply' });
     expect(await listItemValidationConfirmationRecords(vault)).toEqual([]);
+    expect(consoleError).toHaveBeenCalledOnce();
     consoleError.mockRestore();
   });
 });

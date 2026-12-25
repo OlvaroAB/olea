@@ -319,18 +319,34 @@ const NO_JUDGE_INPUT: ItemValidationJudgeInput = { instrumentText: '', citedSour
  * standing check).
  *
  * Never throws: see {@link resolveSameClaimMismatch}'s own doc. A judge
- * call that fails, or a store write that fails, is logged and reported as
- * `'no-trigger'` rather than breaking the review she is in.
+ * call that fails is logged and reported as `'no-usable-reply'`; a store
+ * write that fails is logged and reported as `'no-trigger'`. Neither breaks
+ * the review she is in. Only `'proposed'` is persisted.
  */
 export function createItemValidationProposalReader(
   deps: ItemValidationProposalReaderDeps,
 ): (justGraded: JustGradedInstrument) => Promise<ItemValidationOutcome> {
+  // The core reads a throwing judge as `no-usable-reply`; the error is logged here, where it happens.
+  const port = deps.judge;
+  const judge: ItemValidationJudgePort | null =
+    port === null
+      ? null
+      : {
+          judge: async (input) => {
+            try {
+              return await port.judge(input);
+            } catch (error) {
+              console.error('Olea: the item-validation judge call failed (F2.23)', error);
+              throw error;
+            }
+          },
+        };
   return async (justGraded) => {
     try {
       const mismatch = await resolveSameClaimMismatch(deps, justGraded);
       if (mismatch === undefined) return { kind: 'no-trigger' };
 
-      const outcome = await checkItemValidation(mismatch, NO_JUDGE_INPUT, deps.judge, deps.clock);
+      const outcome = await checkItemValidation(mismatch, NO_JUDGE_INPUT, judge, deps.clock);
       if (outcome.kind === 'proposed') {
         await proposeItemValidationConfirmations(deps.vault, [
           {
