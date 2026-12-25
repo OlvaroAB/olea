@@ -150,4 +150,68 @@ describe('buildPrivacyExportBundle (F7.4, ol-p6t01)', () => {
     ]);
     expect(bundle.unreadableOleaPaths).toEqual(['.olea/concepts/unreadable.json']);
   });
+
+  it('carries what she contested, in its place among her answers (ol-egov.141.89.122.213.202.52)', async () => {
+    const contest = {
+      schemaVersion: 6,
+      kind: 'dispute',
+      eventId: 'd-1',
+      timestamp: '2026-08-25T10:01:00-04:00',
+      claimKind: 'grade',
+      claimRendering: 'explain-back-grade',
+      conceptIds: ['synth-concept'],
+      instrumentId: 'qa:synth-concept:1',
+      evidenceBasis: 'basis',
+      effect: 'quarantined',
+    };
+    const later = { ...reviewEvent('ev-2'), timestamp: '2026-08-25T10:02:00-04:00' };
+    const vault = new MemoryVaultSource({
+      [reviewLogPath(TODAY, DEVICE_ID)]: [reviewEvent('ev-1'), contest, later]
+        .map((entry) => `${JSON.stringify(entry)}\n`)
+        .join(''),
+    });
+
+    const bundle = await buildPrivacyExportBundle({ vault, deviceId: DEVICE_ID, today: TODAY });
+
+    expect(bundle.reviewLog.map((entry) => entry.eventId)).toEqual(['ev-1', 'd-1', 'ev-2']);
+    expect(bundle.oleaFiles).toEqual([]);
+  });
+
+  // PROTECTION. Input: a line of a later version, a line cut off, or one id on
+  // two different entries. Result without it: the export loses them in silence.
+  it.each([
+    [
+      'a line of a later version',
+      `${JSON.stringify({ ...reviewEvent('ev-9'), schemaVersion: 99 })}\n`,
+    ],
+    ['a line cut off', JSON.stringify(reviewEvent('ev-9')).slice(0, 60)],
+    [
+      'two different entries under one id',
+      `${JSON.stringify({ ...reviewEvent('ev-1'), rating: 'again' })}\n`,
+    ],
+    [
+      'an answer written again under its id',
+      `${JSON.stringify({ ...reviewEvent('ev-1'), timestamp: '2026-08-25T10:00:20-04:00' })}\n`,
+    ],
+  ])(
+    'carries the exact text of a review-log file with %s (ol-egov.141.89.122.213.202.52)',
+    async (_what, tail) => {
+      const path = reviewLogPath(TODAY, DEVICE_ID);
+      const content = `${JSON.stringify(reviewEvent('ev-1'))}\n${tail}`;
+      const whole = reviewLogPath(TODAY, 'device-2');
+      const vault = new MemoryVaultSource({
+        [path]: content,
+        [whole]: `${JSON.stringify(reviewEvent('ev-2'))}\n`,
+        '.olea/same-as/synthetic.json': '{}\n',
+      });
+
+      const bundle = await buildPrivacyExportBundle({ vault, deviceId: DEVICE_ID, today: TODAY });
+
+      expect(bundle.oleaFiles).toEqual([
+        { path, content },
+        { path: '.olea/same-as/synthetic.json', content: '{}\n' },
+      ]);
+      expect(bundle.reviewLog.map((entry) => entry.eventId)).toContain('ev-2');
+    },
+  );
 });

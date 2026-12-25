@@ -73,6 +73,8 @@ export interface ReviewLogHistory {
   readonly disputes: readonly DisputeLogRecord[];
   /** Lines that did not parse, with the file they came from. Diagnostics only. */
   readonly invalidLines: ReviewLogReading['invalidLines'];
+  /** Ids that different entries carry, with the lines they stand on (`../review-log/merge.ts` says which counts). */
+  readonly conflicts: ReviewLogReading['conflicts'];
   /** Files found to exist, sorted. */
   readonly files: readonly VaultPath[];
   /** The log files the folder listing named; empty when the host cannot list the folder. */
@@ -119,6 +121,7 @@ export async function readReviewLogHistory(
     entries: reading.records,
     disputes: reading.disputes,
     invalidLines: reading.invalidLines,
+    conflicts: reading.conflicts,
     files,
     listedFiles,
     unreadableFiles,

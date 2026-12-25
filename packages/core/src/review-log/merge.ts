@@ -64,10 +64,23 @@
  * `merge.spec.ts`'s clock-skew describe block for the test that pins this
  * down.
  *
- * A duplicate `eventId` whose *content* differs between occurrences is not
- * silently resolved by "first wins" — that would hide a real correctness
- * bug (an id collision, or two distinct events wrongly sharing an id) behind
- * an unrecoverable record, which INV-4 rules out. It throws instead.
+ * **Two different entries under one `eventId`** are a conflict: named in
+ * {@link MergeReviewLogResult.conflicts} with every entry that carries the id,
+ * never dropped in silence, never rewritten, and never a reason to lose the
+ * rest of the log. Which of them counts follows the knowledge model's
+ * "Recorded learning evidence" ([D-824]): capture repeats idempotently by
+ * event identity, a collision whose payload differs is refused, and the
+ * original event keeps its original position.
+ *
+ *   - **They say the same thing**, and differ only in what is worked out at the
+ *     moment of writing ({@link SET_AT_THE_WRITE}): one act, written again. The
+ *     **earliest** counts, once. That is the pair a retry used to leave (she
+ *     tapped Next, the entry was written, the write after it failed, she tapped
+ *     Next again): she did answer, and she answered then.
+ *   - **They say different things** (another rating, another instrument, a
+ *     suspend against an unsuspend): **neither** counts. One of them is not
+ *     what happened and the log cannot say which, so nothing is claimed from
+ *     either. `./reading.ts` reports both as lines it could not use.
  *
  * **Every kind of entry merges the same way (D-020).** Suspend and unsuspend
  * events are merged alongside review events with no special case: `eventId`
@@ -86,6 +99,17 @@ export interface MergeReviewLogResult {
   readonly records: readonly ReviewLogEntry[];
   /** `eventId`s that appeared more than once across the merged inputs — detected, not swallowed. */
   readonly duplicateEventIds: readonly string[];
+  /** Ids that more than one *different* entry carries, sorted by id — see the module doc. */
+  readonly conflicts: readonly ReviewLogConflict[];
+}
+
+/** One `eventId` that different entries carry. */
+export interface ReviewLogConflict {
+  readonly eventId: string;
+  /** Every different entry under the id, earliest first. At least two. */
+  readonly entries: readonly ReviewLogEntry[];
+  /** The one of them that stands in `records`; `null` when they contradict each other and none does. */
+  readonly counted: ReviewLogEntry | null;
 }
 
 /**
@@ -122,6 +146,35 @@ function sameContent(a: ReviewLogEntry, b: ReviewLogEntry): boolean {
 }
 
 /**
+ * The fields that are worked out when an entry is written, so that writing one
+ * act a second time changes them: when, how long the card had been open, what
+ * Olea believed just before, and the label only the first review of an item
+ * carries. A field that is not named here makes two entries contradict each
+ * other, so a field added later is never waved through by this list.
+ */
+const SET_AT_THE_WRITE: ReadonlySet<string> = new Set([
+  'timestamp',
+  'durationMs',
+  'masteryAtTime',
+  'origin',
+]);
+
+function whatItSays(entry: ReviewLogEntry): string {
+  return JSON.stringify(Object.entries(entry).filter(([field]) => !SET_AT_THE_WRITE.has(field)));
+}
+
+/** Resolves one id's different entries — see the module doc. The same answer in whatever order they were read. */
+function conflictOf(eventId: string, found: readonly ReviewLogEntry[]): ReviewLogConflict {
+  const entries = [...found].sort((a, b) => {
+    const byInstant = Date.parse(a.timestamp) - Date.parse(b.timestamp);
+    if (byInstant !== 0) return byInstant;
+    return JSON.stringify(a) < JSON.stringify(b) ? -1 : 1;
+  });
+  const agree = new Set(entries.map(whatItSays)).size === 1;
+  return { eventId, entries, counted: agree ? (entries[0] ?? null) : null };
+}
+
+/**
  * The single-device projection of the ruled total order `(instant, deviceId,
  * eventId)` — compares by `(instant, eventId)` only, dropping the middle
  * term. That is a sound projection, not an approximation, whenever every
@@ -153,19 +206,18 @@ export function mergeReviewLogRecords(...sources: readonly MergeSource[]): Merge
   // sources — see the module doc on why "smallest" rather than "first seen".
   const deviceIdByEventId = new Map<string, string>();
   const duplicateEventIds = new Set<string>();
+  const differing = new Map<string, ReviewLogEntry[]>();
 
   for (const source of sources) {
     const deviceId = deviceIdOf(source);
     for (const record of recordsOf(source)) {
       const prior = byEventId.get(record.eventId);
       if (prior !== undefined) {
-        if (!sameContent(prior, record)) {
-          throw new Error(
-            `mergeReviewLogRecords: eventId ${JSON.stringify(record.eventId)} appears twice ` +
-              'with different content — an eventId must uniquely identify one event.',
-          );
-        }
         duplicateEventIds.add(record.eventId);
+        const found = differing.get(record.eventId) ?? [prior];
+        if (!found.some((entry) => sameContent(entry, record))) {
+          differing.set(record.eventId, [...found, record]);
+        }
       } else {
         byEventId.set(record.eventId, record);
       }
@@ -174,6 +226,16 @@ export function mergeReviewLogRecords(...sources: readonly MergeSource[]): Merge
         deviceIdByEventId.set(record.eventId, deviceId);
       }
     }
+  }
+
+  // PROTECTION. Input: two different entries under one id. Result without it:
+  // whichever file was read first decides what she is told she did.
+  const conflicts = [...differing]
+    .map(([eventId, found]) => conflictOf(eventId, found))
+    .sort((a, b) => (a.eventId < b.eventId ? -1 : 1));
+  for (const { eventId, counted } of conflicts) {
+    if (counted === null) byEventId.delete(eventId);
+    else byEventId.set(eventId, counted);
   }
 
   const records = [...byEventId.values()].sort((a, b) => {
@@ -188,5 +250,5 @@ export function mergeReviewLogRecords(...sources: readonly MergeSource[]): Merge
     return compareByInstantThenEventId(a, b);
   });
 
-  return { records, duplicateEventIds: [...duplicateEventIds].sort() };
+  return { records, duplicateEventIds: [...duplicateEventIds].sort(), conflicts };
 }

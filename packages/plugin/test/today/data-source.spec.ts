@@ -3143,16 +3143,27 @@ describe('readReviewHistory — the same reading the session takes', () => {
     expect(session.entries).toEqual(today.entries);
   });
 
-  it('refuses two different events under one id, as the session does', async () => {
-    const { vault } = fakeVault(
-      {
-        [logPath('2026-08-10', DEVICE)]: `${reviewLine('2026-08-10', 'a')}\n`,
-        [logPath('2026-08-09', DEVICE)]: `${reviewLine('2026-08-09', 'a')}\n`,
-      },
-      { listSeesDotFolder: true },
-    );
-    await expect(readReviewHistory(vault, DEVICE, { today: '2026-08-10' })).rejects.toThrow(
-      /different content/,
-    );
+  // PROTECTION. Input: an answer written again under its id a day later. Result
+  // without it: Today fails to load, or shows one answer as two.
+  it('reads a log that holds one answer written twice, and the rest of it', async () => {
+    const files = {
+      [logPath('2026-08-09', DEVICE)]: `${reviewLine('2026-08-09', 'a')}\n`,
+      [logPath('2026-08-10', DEVICE)]:
+        `${reviewLine('2026-08-10', 'a')}\n${reviewLine('2026-08-10', 'b')}\n`,
+    };
+    const { vault } = fakeVault(files, { listSeesDotFolder: true });
+    const today = await readReviewHistory(vault, DEVICE, { today: '2026-08-10' });
+    expect(today.entries.map((entry) => [entry.eventId, entry.timestamp.slice(0, 10)])).toEqual([
+      ['a', '2026-08-09'],
+      ['b', '2026-08-10'],
+    ]);
+    const session = await readReviewLogHistory(vault);
+    expect(session.entries).toEqual(today.entries);
+    expect(session.conflicts.map(({ eventId, lines }) => [eventId, lines.length])).toEqual([
+      ['a', 2],
+    ]);
+    for (const [path, content] of Object.entries(files)) {
+      expect(await vault.read(path)).toBe(content);
+    }
   });
 });

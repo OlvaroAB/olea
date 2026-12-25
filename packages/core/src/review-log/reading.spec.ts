@@ -67,10 +67,56 @@ describe('readReviewLogContents', () => {
     expect(ids(readReviewLogContents([...files].reverse()))).toEqual(['zzz', 'aaa']);
   });
 
-  it('refuses two different events under one id, as the merge does', () => {
-    expect(() =>
-      readReviewLogContents([laptop(line('a')), phone(line('a', { rating: 'again' }))]),
-    ).toThrow(/appears twice with different content/);
+  // PROTECTION. Input: an answer written again under its id with a new time.
+  // Result without it: the whole log cannot be read, or it is counted twice.
+  it('reads an answer that was written again once, and names both lines', () => {
+    const again = line('a', { timestamp: '2026-08-10T09:00:20.000Z', durationMs: 21200 });
+    const file = laptop(line('a'), line('b'), again);
+    const reading = readReviewLogContents([file]);
+    expect(ids(reading)).toEqual(['a', 'b']);
+    expect(reading.records[0]?.timestamp).toBe(AT);
+    expect(reading.invalidLines).toEqual([]);
+    expect(reading.conflicts).toHaveLength(1);
+    expect(reading.conflicts[0]?.eventId).toBe('a');
+    expect(reading.conflicts[0]?.counted?.timestamp).toBe(AT);
+    expect(
+      reading.conflicts[0]?.lines.map(({ path, line: bad }) => [path, bad.lineNumber, bad.raw]),
+    ).toEqual([
+      [file.path, 1, line('a')],
+      [file.path, 3, again],
+    ]);
+  });
+
+  // PROTECTION. Input: two entries under one id that contradict each other.
+  // Result without it: she is told one of them, whichever file was read first.
+  it('counts neither of two entries that contradict each other, reports both, and keeps the rest', () => {
+    const files = [laptop(line('a'), line('b')), phone(line('c'), line('a', { rating: 'again' }))];
+    const reading = readReviewLogContents(files);
+    expect(ids(reading)).toEqual(['b', 'c']);
+    expect(reading.conflicts.map(({ eventId, counted }) => [eventId, counted])).toEqual([
+      ['a', null],
+    ]);
+    expect(reading.invalidLines.map(({ path, line: bad }) => [path, bad.lineNumber])).toEqual([
+      ['.olea/reviews/2026-08-10.laptop.jsonl', 1],
+      ['.olea/reviews/2026-08-10.phone.jsonl', 2],
+    ]);
+    expect(ids(readReviewLogContents([...files].reverse()))).toEqual(['b', 'c']);
+  });
+
+  it('counts neither when an answer and a contest carry one id', () => {
+    const reading = readReviewLogContents([laptop(line('a'), dispute('a'), dispute('d'))]);
+    expect(ids(reading)).toEqual([]);
+    expect(reading.disputes.map((record) => record.eventId)).toEqual(['d']);
+    expect(reading.invalidLines).toHaveLength(2);
+  });
+
+  it('does not take an entry that only mentions an id for one that carries it', () => {
+    const named = dispute('d').replace('"evidenceBasis"', '"reviewId":"a","evidenceBasis"');
+    const reading = readReviewLogContents([
+      laptop(line('a'), named, line('a', { rating: 'again' })),
+    ]);
+    expect(reading.disputes.map((record) => record.reviewId)).toEqual(['a']);
+    expect(reading.conflicts[0]?.lines.map(({ line: bad }) => bad.lineNumber)).toEqual([1, 3]);
   });
 
   it('returns a dispute once, apart from the review events', () => {
@@ -99,6 +145,7 @@ describe('readReviewLogContents', () => {
       disputes: [],
       invalidLines: [],
       duplicateEventIds: [],
+      conflicts: [],
     });
   });
 });

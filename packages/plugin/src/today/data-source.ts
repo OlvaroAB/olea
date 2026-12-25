@@ -234,7 +234,6 @@ export interface ReadReviewHistoryOptions {
   readonly probeDays?: number;
 }
 
-/** Matches `<YYYY-MM-DD>.<deviceId>.jsonl` — the C5.2 file name, whoever wrote it. */
 /**
  * Every review-log entry her whole log names, from every device file the
  * host can actually see, plus this device's own regardless — each event once,

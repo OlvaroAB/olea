@@ -27,7 +27,7 @@ function record(overrides: Partial<ReviewLogRecord> = {}): ReviewLogRecord {
 
 describe('mergeReviewLogRecords — basics', () => {
   it('no sources yields an empty, unremarkable result', () => {
-    expect(mergeReviewLogRecords()).toEqual({ records: [], duplicateEventIds: [] });
+    expect(mergeReviewLogRecords()).toEqual({ records: [], duplicateEventIds: [], conflicts: [] });
   });
 
   it('unions distinct records from multiple sources', () => {
@@ -66,11 +66,62 @@ describe('mergeReviewLogRecords — the same eventId appearing twice', () => {
     expect(result.records).toEqual([original]);
     expect(result.duplicateEventIds).toEqual(['dup']);
   });
+});
 
-  it('throws rather than silently picking a winner when the same eventId carries conflicting content', () => {
-    const original = record({ eventId: 'dup', rating: 'good' });
-    const conflicting = record({ eventId: 'dup', rating: 'again' });
-    expect(() => mergeReviewLogRecords([original], [conflicting])).toThrow(/dup/);
+describe('mergeReviewLogRecords — two different entries under one eventId', () => {
+  const rest = record({ eventId: 'rest', timestamp: '2026-08-10T12:00:00-04:00' });
+  const first = record({ eventId: 'dup', timestamp: '2026-08-10T09:00:00-04:00' });
+
+  // PROTECTION. Input: one answer written twice, the second time later. Result
+  // without it: the log cannot be read, or the answer moves to the retry's time.
+  it('counts an answer that was written again once, at its first time, and names both entries', () => {
+    const again = {
+      ...first,
+      timestamp: '2026-08-10T09:00:20-04:00',
+      durationMs: 21200,
+      masteryAtTime: { attribution: 'per-concept', byConcept: { imbrication: 'sprout' } },
+    } as unknown as ReviewLogRecord;
+    const expected = {
+      records: [first, rest],
+      duplicateEventIds: ['dup'],
+      conflicts: [{ eventId: 'dup', entries: [first, again], counted: first }],
+    };
+    expect(mergeReviewLogRecords([first, again, rest])).toEqual(expected);
+    expect(mergeReviewLogRecords([again], [rest], [first])).toEqual(expected);
+  });
+
+  it('counts it once however often it was written again, and beside exact copies', () => {
+    const second = { ...first, timestamp: '2026-08-10T09:01:00-04:00' };
+    const third = { ...first, timestamp: '2026-08-10T09:02:00-04:00' };
+    const result = mergeReviewLogRecords([third, second], [second, first], [first]);
+    expect(result.records).toEqual([first]);
+    expect(result.conflicts).toEqual([
+      { eventId: 'dup', entries: [first, second, third], counted: first },
+    ]);
+  });
+
+  it.each([
+    ['another rating', { rating: 'again' }],
+    ['another instrument', { instrumentId: 'qa:imbrication:2' }],
+    ['another concept', { conceptIds: ['bioturbation'] }],
+    ['a wasUnsure that differs', { wasUnsure: true }],
+    ['a field only one of them has', { compositionId: 'c-1' }],
+    // PROTECTION. Input: a field that shares its name with one set at the write,
+    // one level down. Result without it: a difference in what they say is missed.
+    ['a nested field', { selectionContext: { ...first.selectionContext, origin: 'x' } as never }],
+  ])('counts neither when they contradict each other: %s', (_what, difference) => {
+    const other = { ...first, ...difference } as ReviewLogRecord;
+    for (const files of [
+      [[first], [other, rest]],
+      [[other, rest], [first]],
+    ]) {
+      const result = mergeReviewLogRecords(...files);
+      expect(result.records).toEqual([rest]);
+      expect(result.conflicts).toHaveLength(1);
+      expect(result.conflicts[0]?.counted).toBeNull();
+      expect(result.conflicts[0]?.entries).toHaveLength(2);
+      expect(result.conflicts).toEqual(mergeReviewLogRecords(...[...files].reverse()).conflicts);
+    }
   });
 });
 
@@ -197,18 +248,24 @@ describe('mergeReviewLogRecords — suspension events (D-020, F2.6)', () => {
     expect(result.records.map((r) => r.eventId)).toEqual(['r-early', 's1', 'r-late']);
   });
 
-  it('still throws when one eventId carries a suspend on one device and an unsuspend on another', () => {
-    // An id collision between two genuinely different events is a correctness
-    // bug, and "pick one" would make it invisible and unrecoverable (INV-4).
+  it('counts neither when one eventId carries a suspend on one device and an unsuspend on another', () => {
+    // An id collision between two genuinely different events: "pick one" would
+    // say something about her that the log does not know (INV-4).
     const suspend = suspension({ eventId: 'clash' });
     const unsuspend = suspension({ eventId: 'clash', kind: 'unsuspend' });
-    expect(() => mergeReviewLogRecords([suspend], [unsuspend])).toThrow(/clash/);
+    const result = mergeReviewLogRecords([suspend], [unsuspend]);
+    expect(result.records).toEqual([]);
+    expect(result.conflicts).toEqual([
+      { eventId: 'clash', entries: [suspend, unsuspend], counted: null },
+    ]);
   });
 
   it('a suspend and a review sharing an eventId is a collision too, not a union member coincidence', () => {
     const suspend = suspension({ eventId: 'clash' });
     const reviewed = record({ eventId: 'clash' });
-    expect(() => mergeReviewLogRecords([suspend], [reviewed])).toThrow(/clash/);
+    const result = mergeReviewLogRecords([suspend], [reviewed]);
+    expect(result.records).toEqual([]);
+    expect(result.conflicts.map(({ counted }) => counted)).toEqual([null]);
   });
 });
 

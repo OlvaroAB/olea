@@ -619,6 +619,7 @@ describe('the log is read from the vault when the caller does not supply it', ()
       entries: [],
       disputes: [],
       invalidLines: [],
+      conflicts: [],
       files: [],
       listedFiles: [],
       unreadableFiles: [],
