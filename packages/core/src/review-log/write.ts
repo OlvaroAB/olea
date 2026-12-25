@@ -56,10 +56,10 @@ import {
   verdictLogRecord,
 } from 'olea-contracts';
 import { readReviewLogHistory } from '../session/history.js';
+import { addLinesAndLook } from '../vault/add-lines.js';
 import { listFolder } from '../vault/list-folder.js';
 import { withPathQueue } from '../vault/path-queue.js';
 import type { VaultPath, VaultSource } from '../vault/types.js';
-import { writeAndLook } from '../vault/write-and-look.js';
 import { writeContentRecord } from './content-store.js';
 import type { DisputeLogRecordInput } from './contest-record.js';
 import { mergeReviewLogRecords } from './merge.js';
@@ -456,12 +456,10 @@ async function appendEntryLineUnlessPresent<T>(
   const line = `${JSON.stringify(entry)}\n`;
 
   const existing = await withPathQueue(path, async () => {
-    const text = (await vault.exists(path)) ? await vault.read(path) : '';
-    const found = findExisting(text);
+    const before = (await vault.exists(path)) ? await vault.read(path) : null;
+    const found = findExisting(before ?? '');
     if (found !== undefined) return found;
-    const needsSeparator = text.length > 0 && !text.endsWith('\n');
-    const prefix = needsSeparator ? `${text}\n` : text;
-    await writeAndLook(vault, path, prefix + line);
+    await addLinesAndLook(vault, path, before, line);
     return undefined;
   });
 

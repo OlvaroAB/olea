@@ -289,6 +289,12 @@ describe('appendReviewLogRecord', () => {
           if (left !== null) await source.write(at, left);
           throw new Error('disk said no');
         },
+        async append(at: string, data: string) {
+          failed = true;
+          const left = leaves(data);
+          if (left !== null) await source.append(at, left);
+          throw new Error('disk said no');
+        },
       });
     }
 

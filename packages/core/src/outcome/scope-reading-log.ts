@@ -41,6 +41,7 @@
 
 import { hashText } from '../ingestion/hash.js';
 import { isValidDeviceId } from '../review-log/path.js';
+import { addLines } from '../vault/add-lines.js';
 import { listFolder } from '../vault/list-folder.js';
 import { withPathQueue } from '../vault/path-queue.js';
 import type { VaultPath, VaultSource } from '../vault/types.js';
@@ -289,8 +290,7 @@ async function appendScopeReadingEventsUnderQueue(
   }
   if (lines.length === 0) return results;
 
-  const previous = (await vault.exists(path)) ? await vault.read(path) : '';
-  const prefix = previous.length > 0 && !previous.endsWith('\n') ? `${previous}\n` : previous;
-  await vault.write(path, prefix + lines.join(''));
+  const before = (await vault.exists(path)) ? await vault.read(path) : null;
+  await addLines(vault, path, before, lines.join(''));
   return results;
 }

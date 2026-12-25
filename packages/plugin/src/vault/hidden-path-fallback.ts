@@ -31,22 +31,27 @@
  *   leaving a file on disk, the adapter makes the missing folders one level at a time and writes
  *   the file. Both routes write the whole string as given, so a retry is idempotent.
  *
- * The adapter members below (stat, read, readBinary, write, mkdir) are required, not optional:
+ * - append, for a hidden path only: vault.append on a file the index resolves, else
+ *   adapter.append. Only the new bytes are sent.
+ *
+ * The adapter members below (stat, read, readBinary, write, append, mkdir) are required, not optional:
  * a real Obsidian DataAdapter always has every one, and since ol-3ux7.64.25 so does the
  * workbench shim's adapter (packages/workbench/src/obsidian-shim/vault-shim.ts), built over the
  * same ShimVaultSource its Vault already uses. The shim's index resolves dot paths on its own
  * (see that file's module doc), so nothing it runs today exercises the fallback branch through
  * these members — they are here so the type is honest about what every real caller provides.
  *
- * **Not atomic, on any platform (`ol-egov.141.89.104.2`).** Every write here replaces the file in
- * place (vault.modify, vault.create or adapter.write), so a crash or a killed app mid-write can
- * leave a truncated file. No replacement primitive is used, because none has been verified: the
- * obsidian typings (1.13.1) promise nothing about crash atomicity, and nothing about whether
- * adapter.rename replaces an existing file, and no fault-injection test has been run against a
- * real desktop, iOS or Android host's primitive. A fake adapter would test only the algorithm, not
- * the platform. Until one is verified, what stands between a torn file and her data is the per-path
- * write queue (no two writes of one file overlap on one install) and the stores' refusal to write
- * over a record they cannot read (`olea-core`'s `vault/path-queue.ts`, `vault/store-record.ts`).
+ * **What is atomic: nothing that is documented (`ol-egov.141.89.104.2`).** The obsidian typings
+ * (1.13.1) call `process` atomic as a read, change and save against other writers, and promise
+ * nothing about a crash. `write`, `modify`, `create`, `append` and `rename` carry no such word, and
+ * `rename` does not say it replaces an existing file. So a whole-file write here can leave a
+ * truncated file after a crash, a full disk or a killed app. The logs, where one file holds many
+ * saved lines, are therefore appended to (`olea-core`'s `vault/add-lines.ts`): an append does not
+ * rewrite the bytes already there, so a stop can cut only the line being added, which the readers
+ * skip. That rests on what an append is, and has not been tried on a real desktop, iOS or Android
+ * host. One-record files are still written whole; what guards them is the per-path write queue and
+ * the stores' refusal to write over a record they cannot read (`vault/path-queue.ts`,
+ * `vault/store-record.ts`).
  */
 
 /** The slice of Obsidian's Stat this module reads. */
@@ -62,6 +67,7 @@ export interface RawFileAdapter {
   read(normalizedPath: string): Promise<string>;
   readBinary(normalizedPath: string): Promise<ArrayBuffer>;
   write(normalizedPath: string, data: string): Promise<void>;
+  append(normalizedPath: string, data: string): Promise<void>;
   mkdir(normalizedPath: string): Promise<void>;
 }
 
@@ -77,6 +83,7 @@ export interface IndexedVault<F extends IndexedFile> {
   read(file: F): Promise<string>;
   readBinary(file: F): Promise<ArrayBuffer>;
   modify(file: F, data: string): Promise<void>;
+  append(file: F, data: string): Promise<void>;
   create(path: string, data: string): Promise<unknown>;
   createFolder(path: string): Promise<unknown>;
   readonly adapter: RawFileAdapter;
@@ -204,6 +211,25 @@ export async function writeVaultText<F extends IndexedFile>(
       `ObsidianSource.write: could not write ${path} through the vault or the adapter`,
     );
   }
+}
+
+/**
+ * Adds to the end of a file that exists, under `.olea/` or another dot folder.
+ *
+ * PROTECTION. Input: a path of one of her notes. Result without it: a line of Olea's is added to
+ * her writing (INV-6).
+ */
+export async function appendVaultText<F extends IndexedFile>(
+  vault: IndexedVault<F>,
+  path: string,
+  data: string,
+): Promise<void> {
+  if (!isHiddenVaultPath(path)) {
+    throw new Error(`ObsidianSource.append: only a hidden path is appended to: ${path}`);
+  }
+  const existing = vault.getFileByPath(path);
+  if (existing !== null) await vault.append(existing, data);
+  else await vault.adapter.append(path, data);
 }
 
 /** The vault's new-file route; null when it returned, the thrown value when it did not. */

@@ -27,6 +27,7 @@
  * (the plugin's `privacy/log-discovery.ts` registers the folder), never pruned.
  */
 
+import { addLines } from '../vault/add-lines.js';
 import { listFolder } from '../vault/list-folder.js';
 import { withPathQueue } from '../vault/path-queue.js';
 import type { VaultPath, VaultSource } from '../vault/types.js';
@@ -84,10 +85,8 @@ export async function appendCompositionRecord(
   const path = compositionLogPath(record.composedAt.slice(0, 10), deviceId);
   const line = serializeCompositionRecord(record);
   await withPathQueue(path, async () => {
-    const existing = (await vault.exists(path)) ? await vault.read(path) : '';
-    const needsSeparator = existing.length > 0 && !existing.endsWith('\n');
-    const prefix = needsSeparator ? `${existing}\n` : existing;
-    await vault.write(path, prefix + line);
+    const before = (await vault.exists(path)) ? await vault.read(path) : null;
+    await addLines(vault, path, before, line);
   });
   return { record, path };
 }

@@ -33,6 +33,13 @@ export interface HostOptions {
   readonly hiddenCreateFolder?: HiddenCreateFolder;
 }
 
+/**
+ * What goes wrong under the next content writes. 'stops': a full disk or a killed app, half of the
+ * bytes this call sends are out and the call throws. 'held': another program holds the file, nothing
+ * is written and the call throws. 'lands-then-throws': every byte is out and the call still throws.
+ */
+export type Fault = 'stops' | 'held' | 'lands-then-throws';
+
 export class FakeFile {
   readonly stat: { readonly ctime: number };
   constructor(
@@ -74,6 +81,8 @@ export class FakeHost {
   private readonly ctimes = new Map<string, number>();
   private readonly indexed = new Map<string, FakeFile>();
   private clock = 1_000;
+  /** Set by a spec; applies to every content write until cleared. */
+  fault: Fault | undefined;
   readonly vault: FakeVault;
 
   constructor(readonly options: HostOptions) {
@@ -103,6 +112,30 @@ export class FakeHost {
     this.ctimes.set(path, ctime);
     this.files.set(path, content);
     return ctime;
+  }
+
+  /** A call that replaces a file empties it first, so a stop halfway leaves half of the new text. */
+  private replace(path: string, data: string): number {
+    if (this.fault === 'held') throw new Error(`EBUSY: resource busy or locked, '${path}'`);
+    if (this.fault === 'stops') {
+      this.putOnDisk(path, data.slice(0, Math.floor(data.length / 2)));
+      throw new Error('ENOSPC: no space left on device, write');
+    }
+    const ctime = this.putOnDisk(path, data);
+    if (this.fault === 'lands-then-throws') throw new Error('EIO: i/o error');
+    return ctime;
+  }
+
+  /** A call that appends leaves what was there; a stop halfway leaves half of the added text. */
+  private extend(path: string, data: string): void {
+    const before = this.files.has(path) ? this.textAt(path) : '';
+    if (this.fault === 'held') throw new Error(`EBUSY: resource busy or locked, '${path}'`);
+    if (this.fault === 'stops') {
+      this.putOnDisk(path, before + data.slice(0, Math.floor(data.length / 2)));
+      throw new Error('ENOSPC: no space left on device, write');
+    }
+    this.putOnDisk(path, before + data);
+    if (this.fault === 'lands-then-throws') throw new Error('EIO: i/o error');
   }
 
   /** A file already on disk at startup, indexed wherever this host indexes. */
@@ -164,7 +197,7 @@ export class FakeHost {
     switch (this.options.hiddenCreate ?? 'writes') {
       case 'writes': {
         if (!this.folders.has(parentOf(path))) throw enoent(path);
-        return new FakeFile(path, this.putOnDisk(path, data));
+        return new FakeFile(path, this.replace(path, data));
       }
       case 'writes-then-throws': {
         if (!this.folders.has(parentOf(path))) throw enoent(path);
@@ -238,7 +271,14 @@ export class FakeHost {
         this.calls.push(`adapter.write ${path}`);
         if (this.folders.has(path)) throw eisdir();
         if (!this.folders.has(parentOf(path))) throw enoent(path);
-        this.putOnDisk(path, data);
+        this.replace(path, data);
+      },
+      // Creates the file when there is none, as DataAdapter.append does.
+      append: async (path: string, data: string) => {
+        this.calls.push(`adapter.append ${path}`);
+        if (this.folders.has(path)) throw eisdir();
+        if (!this.folders.has(parentOf(path))) throw enoent(path);
+        this.extend(path, data);
       },
       // Not recursive, as a mobile adapter may not be.
       mkdir: async (path) => {
@@ -275,7 +315,11 @@ export class FakeHost {
       },
       modify: async (file, data) => {
         this.calls.push(`vault.modify ${file.path}`);
-        this.putOnDisk(file.path, data);
+        this.replace(file.path, data);
+      },
+      append: async (file: FakeFile, data: string) => {
+        this.calls.push(`vault.append ${file.path}`);
+        this.extend(file.path, data);
       },
       create: async (path, data) => {
         this.calls.push(`vault.create ${path}`);
@@ -284,7 +328,7 @@ export class FakeHost {
         if (this.indexed.has(path) || this.files.has(path) || this.folders.has(path))
           throw new Error('File already exists.');
         if (!this.folders.has(parentOf(path))) throw enoent(path);
-        const file = new FakeFile(path, this.putOnDisk(path, data));
+        const file = new FakeFile(path, this.replace(path, data));
         this.indexed.set(path, file);
         return file;
       },

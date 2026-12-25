@@ -78,6 +78,10 @@ describe('appendMisconceptionEvent', () => {
           if (lands) await source.write(at, text);
           throw new Error('disk said no');
         },
+        async append(at: string, data: string) {
+          if (lands) await source.append(at, data);
+          throw new Error('disk said no');
+        },
       });
     const lost = observedEvent({ eventId: 'e2' });
     await expect(appendMisconceptionEvent(throwing(false), lost, 'desktop')).rejects.toThrow(

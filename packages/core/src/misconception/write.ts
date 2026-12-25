@@ -10,9 +10,9 @@
  * would cost an abstraction for a coincidence, not a real one.
  */
 
+import { addLinesAndLook } from '../vault/add-lines.js';
 import { withPathQueue } from '../vault/path-queue.js';
 import type { VaultPath, VaultSource } from '../vault/types.js';
-import { writeAndLook } from '../vault/write-and-look.js';
 import { misconceptionLogPath } from './path.js';
 import type { MisconceptionEvent } from './types.js';
 
@@ -54,10 +54,8 @@ export async function appendMisconceptionEvent(
   const line = `${JSON.stringify(event)}\n`;
 
   await withPathQueue(path, async () => {
-    const existing = (await vault.exists(path)) ? await vault.read(path) : '';
-    const needsSeparator = existing.length > 0 && !existing.endsWith('\n');
-    const prefix = needsSeparator ? `${existing}\n` : existing;
-    await writeAndLook(vault, path, prefix + line);
+    const before = (await vault.exists(path)) ? await vault.read(path) : null;
+    await addLinesAndLook(vault, path, before, line);
   });
 
   return { event, path };
