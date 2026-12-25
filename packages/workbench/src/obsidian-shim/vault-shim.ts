@@ -243,6 +243,11 @@ class VaultAdapterShim {
     await this.source.write(path, content);
   }
 
+  async append(path: string, data: string): Promise<void> {
+    const before = (await this.source.exists(path)) ? await this.source.read(path) : '';
+    await this.source.write(path, before + data);
+  }
+
   /** No-op, matching `Vault.createFolder` below: folders are implicit over a flat path map, so there is nothing to create. */
   async mkdir(_path: string): Promise<void> {}
 
@@ -437,6 +442,10 @@ export class Vault {
 
   async modify(file: TFile, content: string): Promise<void> {
     await this.source.write(file.path, content);
+  }
+
+  async append(file: TFile, data: string): Promise<void> {
+    await this.source.write(file.path, (await this.source.read(file.path)) + data);
   }
 
   async create(path: string, content: string): Promise<TFile> {

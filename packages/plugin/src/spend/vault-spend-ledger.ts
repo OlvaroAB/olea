@@ -54,6 +54,7 @@
  */
 
 import {
+  addLines,
   admitSpend,
   holdUsdFor,
   isSpendTaskId,
@@ -177,10 +178,11 @@ export function createVaultSpendLedger(options: VaultSpendLedgerOptions): SpendL
   /** Appends one line to this device's file and reads it back. Run inside the file's queue. */
   async function appendUnderQueue(own: VaultPath, entry: SpendLedgerEntry): Promise<void> {
     const line = serializeSpendLedgerEntry(entry);
-    const previous = (await vault.exists(own)) ? await vault.read(own) : '';
+    const before = (await vault.exists(own)) ? await vault.read(own) : null;
+    const previous = before ?? '';
     const prefix = previous.length > 0 && !previous.endsWith('\n') ? `${previous}\n` : previous;
     const next = `${prefix}${line}\n`;
-    await vault.write(own, next);
+    await addLines(vault, own, before, `${line}\n`);
     const after = await vault.read(own).catch(() => '');
     if (after !== next) throw new LedgerUnavailableError('the spend ledger line did not land');
   }

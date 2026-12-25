@@ -21,6 +21,7 @@
  * pruned.
  */
 
+import { addLines } from '../vault/add-lines.js';
 import { listFolder } from '../vault/list-folder.js';
 import { withPathQueue } from '../vault/path-queue.js';
 import type { VaultPath, VaultSource } from '../vault/types.js';
@@ -71,10 +72,8 @@ export async function appendCourseCutoffRecord(
   const path = courseCutoffLogPath(takenOn, deviceId);
   const line = serializeCourseCutoffRecord(record);
   await withPathQueue(path, async () => {
-    const existing = (await vault.exists(path)) ? await vault.read(path) : '';
-    const needsSeparator = existing.length > 0 && !existing.endsWith('\n');
-    const prefix = needsSeparator ? `${existing}\n` : existing;
-    await vault.write(path, prefix + line);
+    const before = (await vault.exists(path)) ? await vault.read(path) : null;
+    await addLines(vault, path, before, line);
   });
   return path;
 }

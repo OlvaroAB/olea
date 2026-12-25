@@ -121,7 +121,6 @@ same reason.
 import type { ReviewLogEntry } from 'olea-contracts';
 import type {
   ConceptMaterialPresence,
-  DisputeLogRecord,
   GapRow,
   InstrumentDemandReading,
   InstrumentValidityProjection,
@@ -152,7 +151,6 @@ import {
   readAllCurrentRecognition,
   readInstrumentDemand,
   readNeed,
-  readReviewLogFile,
   readReviewLogHistory,
   reviewLogPath,
   scoredConceptId,
@@ -325,23 +323,6 @@ function instrumentCountsByNotePath(
     counts.set(record.notePath, (counts.get(record.notePath) ?? 0) + 1);
   }
   return counts;
-}
-
-/**
- * `[D-095]`/`[D-338]`'s corrected-contest validity fold (`ol-egov.141.89.9.69`) needs dispute
- * records to reach `composeOracleRanking`'s own `disputes` input — `readReviewLogHistory`
- * (`../../core/session/history.ts`) deliberately does not surface them (`../../core/review-
- * log/parse.ts`'s own doc says why). `session/history.ts` sits outside this bead's `owns`, so
- * rather than widen it, this re-reads exactly the `files` that walk already reported as read —
- * matching `../registry/provider.ts`'s and `../grove/provider.ts`'s own `disputesFromFiles`
- * (duplicated rather than shared: different bead's `owns`, and this is six lines).
- */
-async function disputesFromFiles(
-  vault: VaultSource,
-  files: readonly VaultPath[],
-): Promise<readonly DisputeLogRecord[]> {
-  const reads = await Promise.all(files.map((path) => readReviewLogFile(vault, path)));
-  return reads.flatMap((read) => read.disputes);
 }
 
 /**
@@ -763,7 +744,7 @@ export function createLocalGapProvider(deps: CreateLocalGapProviderDeps): GapVie
         // concurrently rather than paying their latency serially, the same
         // discipline `plan/provider.ts` uses for its own three-way
         // `Promise.all`.
-        const [{ entries, files }, enumeration, options, declaredDemands, passageRead] =
+        const [{ entries, disputes }, enumeration, options, declaredDemands, passageRead] =
           await Promise.all([
             readReviewLogHistory(deps.vault, { additionalPaths }),
             // `[D-357]`: the permanent concept key, the one her review log carries.
@@ -796,9 +777,6 @@ export function createLocalGapProvider(deps: CreateLocalGapProviderDeps): GapVie
           deps.readHoldEvidenceWithdrawn === undefined
             ? undefined
             : await deps.readHoldEvidenceWithdrawn({ records: enumeration.records, entries });
-        // `disputesFromFiles` re-reads the same `files` the walk above already reported (see its
-        // own doc) — a second, unavoidable pass, since `readReviewLogHistory` does not surface disputes.
-        const disputes = await disputesFromFiles(deps.vault, files);
         // The same dispute-aware projection `composeOracleRanking` folds internally (it does not
         // return it), folded once here for every current reading this view supplies: need and the
         // demand rule. Proven-invalid evidence never counts in either (`[D-338]` item 3).

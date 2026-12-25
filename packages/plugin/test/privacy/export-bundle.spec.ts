@@ -150,4 +150,96 @@ describe('buildPrivacyExportBundle (F7.4, ol-p6t01)', () => {
     ]);
     expect(bundle.unreadableOleaPaths).toEqual(['.olea/concepts/unreadable.json']);
   });
+
+  it('carries what she contested, in its place among her answers (ol-egov.141.89.122.213.202.52)', async () => {
+    const contest = {
+      schemaVersion: 6,
+      kind: 'dispute',
+      eventId: 'd-1',
+      timestamp: '2026-08-25T10:01:00-04:00',
+      claimKind: 'grade',
+      claimRendering: 'explain-back-grade',
+      conceptIds: ['synth-concept'],
+      instrumentId: 'qa:synth-concept:1',
+      evidenceBasis: 'basis',
+      effect: 'quarantined',
+    };
+    const later = { ...reviewEvent('ev-2'), timestamp: '2026-08-25T10:02:00-04:00' };
+    const vault = new MemoryVaultSource({
+      [reviewLogPath(TODAY, DEVICE_ID)]: [reviewEvent('ev-1'), contest, later]
+        .map((entry) => `${JSON.stringify(entry)}\n`)
+        .join(''),
+    });
+
+    const bundle = await buildPrivacyExportBundle({ vault, deviceId: DEVICE_ID, today: TODAY });
+
+    expect(bundle.reviewLog.map((entry) => entry.eventId)).toEqual(['ev-1', 'd-1', 'ev-2']);
+    expect(bundle.oleaFiles).toEqual([]);
+  });
+
+  // PROTECTION. Input: a line of a later version, a line cut off, or one id on
+  // two different entries. Result without it: the export loses them in silence.
+  it.each([
+    [
+      'a line of a later version',
+      `${JSON.stringify({ ...reviewEvent('ev-9'), schemaVersion: 99 })}\n`,
+    ],
+    ['a line cut off', JSON.stringify(reviewEvent('ev-9')).slice(0, 60)],
+    [
+      'two different entries under one id',
+      `${JSON.stringify({ ...reviewEvent('ev-1'), rating: 'again' })}\n`,
+    ],
+    [
+      'an answer written again under its id',
+      `${JSON.stringify({ ...reviewEvent('ev-1'), timestamp: '2026-08-25T10:00:20-04:00' })}\n`,
+    ],
+  ])(
+    'carries the exact text of a review-log file with %s (ol-egov.141.89.122.213.202.52)',
+    async (_what, tail) => {
+      const path = reviewLogPath(TODAY, DEVICE_ID);
+      const content = `${JSON.stringify(reviewEvent('ev-1'))}\n${tail}`;
+      const whole = reviewLogPath(TODAY, 'device-2');
+      const vault = new MemoryVaultSource({
+        [path]: content,
+        [whole]: `${JSON.stringify(reviewEvent('ev-2'))}\n`,
+        '.olea/same-as/synthetic.json': '{}\n',
+      });
+
+      const bundle = await buildPrivacyExportBundle({ vault, deviceId: DEVICE_ID, today: TODAY });
+
+      expect(bundle.oleaFiles).toEqual([
+        { path, content },
+        { path: '.olea/same-as/synthetic.json', content: '{}\n' },
+      ]);
+      expect(bundle.reviewLog.map((entry) => entry.eventId)).toContain('ev-2');
+    },
+  );
+
+  // PROTECTION. Input: two different notes under one id, or a line that cannot be read, in the
+  // log of her misconceptions. Result without it: she gets no export at all, or one that leaves
+  // the line out and does not say so.
+  it.each([
+    [
+      'two different entries under one id',
+      `${JSON.stringify({ ...MISCONCEPTION_EVENT, statement: 'Another statement.' })}\n`,
+      [],
+    ],
+    ['a line cut off', '{"schemaVersion":1,"kind":"obs', ['mc-1']],
+  ])(
+    'carries the exact text of a misconception-log file with %s (ol-egov.141.89.122.213.202.52)',
+    async (_what, tail, counted) => {
+      const path = misconceptionLogPath(TODAY, DEVICE_ID);
+      const content = `${JSON.stringify(MISCONCEPTION_EVENT)}\n${tail}`;
+      const vault = new MemoryVaultSource({
+        [path]: content,
+        [misconceptionLogPath(TODAY, 'device-2')]:
+          `${JSON.stringify({ ...MISCONCEPTION_EVENT, eventId: 'mc-2' })}\n`,
+      });
+
+      const bundle = await buildPrivacyExportBundle({ vault, deviceId: DEVICE_ID, today: TODAY });
+
+      expect(bundle.oleaFiles).toEqual([{ path, content }]);
+      expect(bundle.misconceptionLog.map((entry) => entry.eventId)).toEqual([...counted, 'mc-2']);
+    },
+  );
 });

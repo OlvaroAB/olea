@@ -336,3 +336,78 @@ describe('createVaultMisconceptionStore', () => {
     });
   });
 });
+
+describe('createVaultMisconceptionStore — a repeated review-log event', () => {
+  // PROTECTION. Input: one wrong pick in two files. Result without it: it is
+  // counted as having happened twice.
+  it('counts one pick once', async () => {
+    const { vault } = fakeVault(
+      {
+        [reviewPath('2026-08-10', DEVICE)]: mcqObservedLine(),
+        [reviewPath('2026-08-10', OTHER_DEVICE)]: mcqObservedLine(),
+      },
+      { listSeesDotFolder: true },
+    );
+    const store = createVaultMisconceptionStore({
+      vault,
+      deviceId: DEVICE,
+      now: () => new Date('2026-08-10T12:00:00-04:00'),
+    });
+    const records = await store.load();
+    expect(records?.map((record) => record.occurrenceCount)).toEqual([1]);
+  });
+});
+
+describe('createVaultMisconceptionStore — a right answer that moves a misconception (ol-egov.141.89.122.213.202.52)', () => {
+  const DAY = '2026-08-11';
+  const answer = (rating: string, second = 0) =>
+    `${JSON.stringify({
+      schemaVersion: 6,
+      kind: 'review',
+      eventId: 'answer-1',
+      timestamp: `${DAY}T09:00:${String(second).padStart(2, '0')}-04:00`,
+      instrumentId: 'qa:concept-alpha:1',
+      instrumentType: 'qa',
+      conceptIds: ['Concept Alpha'],
+      rating,
+      wasUnsure: false,
+      durationMs: 1200,
+      selectionContext: {
+        dueState: 'due',
+        examProximity: null,
+        yieldRank: null,
+        instrumentTypesOffered: ['qa'],
+        planVersion: null,
+      },
+    })}\n`;
+  const statusAfter = async (answers: string, note: Parameters<typeof resolutionLine>[0]) => {
+    const { vault } = fakeVault({
+      [logPath('2026-08-10', DEVICE)]: observedLine(),
+      [logPath(DAY, DEVICE)]: resolutionLine(note),
+      [reviewPath(DAY, DEVICE)]: answers,
+    });
+    const store = createVaultMisconceptionStore({
+      vault,
+      deviceId: DEVICE,
+      now: () => new Date(`${DAY}T12:00:00-04:00`),
+    });
+    return (await store.load())?.map((record) => record.status);
+  };
+  const named = { originReviewEventId: 'answer-1' };
+
+  it('counts with the answer it names', async () => {
+    expect(await statusAfter(answer('good'), named)).toEqual(['fading']);
+  });
+
+  // PROTECTION. Input: the note of a right answer that she then changed to "again", or whose own
+  // line is not in the log. Result without it: a misconception fades on an answer she did not give.
+  it('does not count when the answer it names is "again" in the end, or is not there', async () => {
+    expect(await statusAfter(answer('good') + answer('again', 20), named)).toEqual(['active']);
+    expect(await statusAfter('', named)).toEqual(['active']);
+  });
+
+  it('counts as before when it names no answer, or rests on an explanation', async () => {
+    expect(await statusAfter(answer('again'), {})).toEqual(['fading']);
+    expect(await statusAfter('', { ...named, evidenceKind: 'explanation' })).toEqual(['fading']);
+  });
+});

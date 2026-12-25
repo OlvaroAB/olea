@@ -27,6 +27,7 @@
  */
 
 import { isValidDeviceId } from '../../review-log/path.js';
+import { addLines } from '../../vault/add-lines.js';
 import { withPathQueue } from '../../vault/path-queue.js';
 import type { VaultPath, VaultSource } from '../../vault/types.js';
 import {
@@ -89,10 +90,8 @@ export async function appendUnitManifestRecords(
   const written: VaultPath[] = [];
   for (const [path, lines] of byPath) {
     await withPathQueue(path, async () => {
-      const existing = (await vault.exists(path)) ? await vault.read(path) : '';
-      const needsSeparator = existing.length > 0 && !existing.endsWith('\n');
-      const prefix = needsSeparator ? `${existing}\n` : existing;
-      await vault.write(path, prefix + lines.join(''));
+      const before = (await vault.exists(path)) ? await vault.read(path) : null;
+      await addLines(vault, path, before, lines.join(''));
     });
     written.push(path);
   }

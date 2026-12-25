@@ -175,6 +175,12 @@ export class FolderSource implements VaultSource {
     await writeFile(absolute, content, 'utf8');
   }
 
+  async append(path: VaultPath, data: string): Promise<void> {
+    // `writeFile` with the append flag, not `appendFile`: the workbench's bundle stubs `node:fs`
+    // by name.
+    await writeFile(this.toAbsolute(path), data, { encoding: 'utf8', flag: 'a' });
+  }
+
   async exists(path: VaultPath): Promise<boolean> {
     try {
       await readFile(this.toAbsolute(path));

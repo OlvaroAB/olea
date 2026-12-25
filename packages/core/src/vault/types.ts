@@ -69,6 +69,17 @@ export interface VaultSource {
   exists(path: VaultPath): Promise<boolean>;
 
   /**
+   * Add text to the end of a file that exists, sending only the new bytes: what the file already
+   * holds is not rewritten, so a stop halfway cannot take it (`./add-lines.ts`, the one caller).
+   * Exactly the string given, with no newline added. Callers append to Olea's own files only
+   * (paths under `.olea/`), never a note of hers (INV-6).
+   *
+   * **Optional by design**, as `delete` is below: a host without it has its logs written anew.
+   * `ObsidianSource`, the host that reaches her disk, implements it.
+   */
+  append?(path: VaultPath, data: string): Promise<void>;
+
+  /**
    * Delete one vault-relative path. A no-op (never a throw) when the path
    * does not already exist — a caller retrying a purge, or racing another
    * writer, must be able to call this twice safely.

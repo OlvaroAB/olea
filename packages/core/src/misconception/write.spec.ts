@@ -67,6 +67,34 @@ describe('appendMisconceptionEvent', () => {
     expect(lines[1]).toBe(JSON.stringify(second.event));
   });
 
+  // PROTECTION. Input: a write that reached the file and was reported as failed, and one that did
+  // not reach it (ol-egov.141.89.122.213.202.52). Result without it: the note is written a second
+  // time, or she is moved on without it.
+  it('takes a write that reports an error for a save only when the line stands', async () => {
+    const source = new FolderSource(tempRoot);
+    const throwing = (lands: boolean) =>
+      Object.assign(Object.create(source) as FolderSource, {
+        async write(at: string, text: string) {
+          if (lands) await source.write(at, text);
+          throw new Error('disk said no');
+        },
+        async append(at: string, data: string) {
+          if (lands) await source.append(at, data);
+          throw new Error('disk said no');
+        },
+      });
+    const lost = observedEvent({ eventId: 'e2' });
+    await expect(appendMisconceptionEvent(throwing(false), lost, 'desktop')).rejects.toThrow(
+      'disk said no',
+    );
+    const { path, event } = await appendMisconceptionEvent(
+      throwing(true),
+      observedEvent(),
+      'desktop',
+    );
+    expect(await readFile(join(tempRoot, path), 'utf8')).toBe(`${JSON.stringify(event)}\n`);
+  });
+
   it('closes off a crash-truncated trailing line with its own newline rather than welding onto it', async () => {
     const source = new FolderSource(tempRoot);
     const path = misconceptionLogPath('2026-08-16', 'desktop');

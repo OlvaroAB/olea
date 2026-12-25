@@ -2717,6 +2717,12 @@ export {
   studiedConceptOf,
 } from './review-log/practice-explanation.js';
 export { readReviewLogFile } from './review-log/read.js';
+export type {
+  ReviewLogFileConflict,
+  ReviewLogFileContent,
+  ReviewLogReading,
+} from './review-log/reading.js';
+export { readReviewLogContents } from './review-log/reading.js';
 // F2.6's durable half (D-020): the suspended set is a projection folded from
 // the review log, never stored — see review-log/suspension.ts.
 export { isInstrumentSuspended, suspendedInstrumentIds } from './review-log/suspension.js';
@@ -3603,6 +3609,9 @@ export type { StampResult, StampUidOptions } from './uid/stamp.js';
 export { appendEmptyEntry, OLEA_UID_KEY, stampUid } from './uid/stamp.js';
 export type { BuildUidTableResult, UidTableEntry, UidTableOptions } from './uid/table.js';
 export { buildUidTable } from './uid/table.js';
+// `ol-egov.141.89.104.2`: one queue per vault path for whole-file read-modify-writes and deletes,
+// and the in-queue re-read of one record file. Exported for the plugin's own `.olea/` stores.
+export { addLines } from './vault/add-lines.js';
 export { FolderSource } from './vault/folder-source.js';
 // The shared dot-folder listing helper (`ol-egov.141.89.10.52`, `ol-egov.141.89.10.56`): every
 // `.olea/`-prefixed store reader routes its folder listing through `listFolder` rather than
@@ -3617,8 +3626,6 @@ export {
   type ListUnderCapableVault,
   listFolder,
 } from './vault/list-folder.js';
-// `ol-egov.141.89.104.2`: one queue per vault path for whole-file read-modify-writes and deletes,
-// and the in-queue re-read of one record file. Exported for the plugin's own `.olea/` stores.
 export { pathQueueKey, withPathQueue } from './vault/path-queue.js';
 export {
   readStoreRecord,

@@ -9,7 +9,7 @@
  * `test/privacy/olea-layer-write-seal.spec.ts` pins both halves in source: `main.ts` builds
  * `ObsidianSource` exactly once and wraps it, and no other plugin source builds one at all.
  *
- * **What the seal does.** While sealed, a `write` to a path under `.olea/` is dropped: it resolves
+ * **What the seal does.** While sealed, a `write` or `append` to a path under `.olea/` is dropped: it resolves
  * without writing, so a job of the old plugin instance that finishes after the delete cannot
  * recreate a file the delete removed. Sealing waits for every `.olea/` write already in flight to
  * settle, so a write issued before the seal lands before the delete runs, and the delete removes
@@ -52,6 +52,7 @@ export class OleaLayerWriteSeal implements VaultSource {
   // The optional capabilities exist on the wrapper exactly when the source underneath has them:
   // callers test for them by presence (`vault.delete === undefined`, `listFolder`'s `listUnder`
   // check), so an always-present forwarder would claim a capability the host lacks.
+  declare readonly append?: (path: VaultPath, data: string) => Promise<void>;
   declare readonly delete?: (path: VaultPath) => Promise<void>;
   declare readonly firstSeen?: (path: VaultPath) => Promise<number | null>;
   declare readonly removeEmptyFolder?: (path: VaultPath) => Promise<void>;
@@ -59,6 +60,13 @@ export class OleaLayerWriteSeal implements VaultSource {
 
   constructor(private readonly source: VaultSource) {
     const inner = source as VaultSource & { listUnder?: ListUnder };
+    // PROTECTION. Input: the source underneath can append. Result without it: the logs are written
+    // anew under the seal, or an append slips past a full delete's seal.
+    const append = inner.append?.bind(inner);
+    if (append !== undefined)
+      Object.assign(this, {
+        append: (path: VaultPath, data: string) => this.gated(path, () => append(path, data)),
+      });
     if (inner.delete !== undefined) Object.assign(this, { delete: inner.delete.bind(inner) });
     if (inner.firstSeen !== undefined)
       Object.assign(this, { firstSeen: inner.firstSeen.bind(inner) });
@@ -89,9 +97,14 @@ export class OleaLayerWriteSeal implements VaultSource {
   }
 
   write(path: VaultPath, content: string): Promise<void> {
-    if (!isSealedOleaPath(path)) return this.source.write(path, content);
+    return this.gated(path, () => this.source.write(path, content));
+  }
+
+  /** The seal itself, for every call that can put content at `path`. */
+  private gated(path: VaultPath, run: () => Promise<void>): Promise<void> {
+    if (!isSealedOleaPath(path)) return run();
     if (this.sealDepth > 0) return Promise.resolve();
-    const write = this.source.write(path, content);
+    const write = run();
     const tracked = write.then(
       () => undefined,
       () => undefined,

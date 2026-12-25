@@ -156,16 +156,10 @@
  * `replayUnconsumedSchedulingObservations`/
  * `buildSupportLevelHistoryLookup`, no second parse. `contested` (an open,
  * unresolved grade dispute) needs one MORE fact `composed.entries` does not
- * carry — `review-log/parse.ts`'s own doc: a dispute line is deliberately
- * pulled OUT of `entries` into a separate `disputes` array, and
- * `readReviewLogHistory` (what `buildReviewSession` calls) discards that
- * array entirely (`today/data-source.ts`'s own `TodayPanelInput.disputes`
- * doc names the identical gap) — so this module re-reads the SAME
- * `additionalPaths` files a second time, the same "duplicated rather than
- * shared: different bead's owns, and this is six lines" precedent
- * `today/data-source.ts`'s own `disputesFromFiles` already sets in this
- * package, rather than widen `session/history.ts` (core, outside this
- * lane's owns). See {@link disputesFromReviewLog}.
+ * carry — `review-log/parse.ts`'s own doc: a dispute stands apart from
+ * `entries`, in its own `disputes` array, and `buildReviewSession` returns only
+ * the former — so this module takes the one reading of the log a second time
+ * over the same `additionalPaths`. See {@link disputesFromReviewLog}.
  *
  * **Two more are real, wired reads, each conditional on a caller actually
  * supplying its own optional input (`ol-egov.141.89.6.54`) — absent means
@@ -217,16 +211,12 @@ import {
   EMPTY_SITTING_SCOPE_SNAPSHOT,
   executeStudyPlanOverComposedRows,
   hashContent,
-  listFolder,
   matchDeletedInstrumentIds,
   projectInstrumentValidity,
   queueItemsFromComposedSession,
-  REVIEW_LOG_EXTENSION,
-  REVIEW_LOG_FOLDER,
   readDistractorProvenance,
   readInstrumentCitation,
   readInstrumentCitationRecord,
-  readReviewLogFile,
   readReviewLogHistory,
   replayedStateOf,
   replayUnconsumedSchedulingObservations,
@@ -555,9 +545,8 @@ export interface OpenReviewSessionInput {
    * the identical "a late result for an earlier edit must not clear a newer
    * pending state" argument that provider's own resolver doc gives), reads
    * suspect. This module builds its own copy of those same few lines rather
-   * than importing that provider's resolver — the "duplicated rather than
-   * shared: different bead's owns, and this is six lines" precedent {@link
-   * disputesFromReviewLog} above already sets in this file.
+   * than importing that provider's resolver — duplicated rather than shared:
+   * a different bead's owns, and this is a few lines.
    *
    * Omitted — every test in `open-session.spec.ts`, and every caller before
    * this bead — keeps today's behaviour exactly: `pending-revalidation`
@@ -1567,37 +1556,16 @@ async function distractorProvenanceLookupFor(
 
 /**
  * `[D-323]`'s `contested` concern needs `DisputeLogRecord`s, which
- * `composed.entries` never carries — `review-log/parse.ts`'s own doc: a
- * dispute line is pulled OUT of `records`/`entries` into its own array on
- * purpose, and `session/history.ts`'s `readReviewLogHistory` (what
- * `buildReviewSession` calls) discards that array entirely. Rather than
- * widen `session/history.ts` (core, outside this lane's owns), this re-reads
- * the SAME files `additionalPaths` already names, a second time — the exact
- * "duplicated rather than shared: different bead's owns, and this is six
- * lines" precedent `today/data-source.ts`'s own `disputesFromFiles` already
- * sets in this package, for the identical reason. Every file this walk
- * cannot find reads as no disputes (`readReviewLogFile`'s own "never
- * written reads as no records" posture), never an error that would cost her
- * the review.
+ * `composed.entries` never carries: a dispute stands apart from the review
+ * events (`review-log/parse.ts`'s own doc), and `buildReviewSession` returns
+ * only the latter. So this takes the one reading a second time over the same
+ * files.
  */
 async function disputesFromReviewLog(
   vault: VaultSource,
   additionalPaths: readonly VaultPath[],
 ): Promise<readonly DisputeLogRecord[]> {
-  const paths = new Set<VaultPath>(additionalPaths);
-  try {
-    for (const path of await listFolder(vault, REVIEW_LOG_FOLDER, {
-      extensions: [REVIEW_LOG_EXTENSION],
-    })) {
-      paths.add(path);
-    }
-  } catch {
-    // Same posture as `session/history.ts`'s own `readReviewLogHistory`: a
-    // host that refuses to list a dot-prefixed folder is expected, not an
-    // error — `additionalPaths` is the guaranteed route either way.
-  }
-  const reads = await Promise.all([...paths].map((path) => readReviewLogFile(vault, path)));
-  return reads.flatMap((read) => read.disputes);
+  return (await readReviewLogHistory(vault, { additionalPaths })).disputes;
 }
 
 /**
@@ -1737,10 +1705,7 @@ function readInstrumentStanding(
 /**
  * `[D-351]` (`ol-egov.141.89.6.54`): mirrors `session-builder/provider.ts`'s
  * `resolveCitationPendingRevalidation` — duplicated rather than shared (that
- * file is a different lane's `owns`, and this is a few lines — the same
- * "duplicated rather than shared: different bead's owns, and this is six
- * lines" precedent {@link disputesFromReviewLog} above already sets in this
- * module). Re-checks each candidate's PERSISTED currency via
+ * file is a different lane's `owns`, and this is a few lines). Re-checks each candidate's PERSISTED currency via
  * `isPendingRevalidationCurrent` rather than trusting `loadAll()`'s snapshot
  * alone — the identical "a late result for an earlier edit must not clear a
  * newer pending state" reason that provider's own resolver doc gives; see it

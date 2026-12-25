@@ -36,6 +36,7 @@ import {
 } from 'olea-core';
 import { listUnderViaAdapter } from './dot-folder-walk.js';
 import {
+  appendVaultText,
   readVaultBinary,
   readVaultText,
   vaultFileExists,
@@ -102,6 +103,13 @@ export class ObsidianSource implements VaultSource {
       throw new Error(`ObsidianSource.write: not a valid vault path: ${JSON.stringify(path)}`);
     }
     await writeVaultText(this.vault, path, content);
+  }
+
+  async append(path: VaultPath, data: string): Promise<void> {
+    if (!isVaultPath(path)) {
+      throw new Error(`ObsidianSource.append: not a valid vault path: ${JSON.stringify(path)}`);
+    }
+    await appendVaultText(this.vault, path, data);
   }
 
   async exists(path: VaultPath): Promise<boolean> {

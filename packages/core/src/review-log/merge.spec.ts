@@ -27,7 +27,7 @@ function record(overrides: Partial<ReviewLogRecord> = {}): ReviewLogRecord {
 
 describe('mergeReviewLogRecords — basics', () => {
   it('no sources yields an empty, unremarkable result', () => {
-    expect(mergeReviewLogRecords()).toEqual({ records: [], duplicateEventIds: [] });
+    expect(mergeReviewLogRecords()).toEqual({ records: [], duplicateEventIds: [], conflicts: [] });
   });
 
   it('unions distinct records from multiple sources', () => {
@@ -66,12 +66,142 @@ describe('mergeReviewLogRecords — the same eventId appearing twice', () => {
     expect(result.records).toEqual([original]);
     expect(result.duplicateEventIds).toEqual(['dup']);
   });
+});
 
-  it('throws rather than silently picking a winner when the same eventId carries conflicting content', () => {
-    const original = record({ eventId: 'dup', rating: 'good' });
-    const conflicting = record({ eventId: 'dup', rating: 'again' });
-    expect(() => mergeReviewLogRecords([original], [conflicting])).toThrow(/dup/);
+describe('mergeReviewLogRecords — two different entries under one eventId', () => {
+  const rest = record({ eventId: 'rest', timestamp: '2026-08-10T12:00:00-04:00' });
+  const first = record({ eventId: 'dup', timestamp: '2026-08-10T09:00:00-04:00' });
+
+  // PROTECTION. Input: one answer written twice, the second time later. Result
+  // without it: the log cannot be read, or the answer moves to the retry's time.
+  it('counts an answer that was written again once, at its first time, and names both entries', () => {
+    const again = {
+      ...first,
+      timestamp: '2026-08-10T09:00:20-04:00',
+      durationMs: 21200,
+      masteryAtTime: { attribution: 'per-concept', byConcept: { imbrication: 'sprout' } },
+    } as unknown as ReviewLogRecord;
+    const expected = {
+      records: [first, rest],
+      duplicateEventIds: ['dup'],
+      conflicts: [{ eventId: 'dup', entries: [first, again], counted: first }],
+    };
+    expect(mergeReviewLogRecords([first, again, rest])).toEqual(expected);
+    expect(mergeReviewLogRecords([again], [rest], [first])).toEqual(expected);
   });
+
+  // PROTECTION. Input: "hard", which was saved though it looked as if it was not, then "good".
+  // Result without it: her second choice is dropped, or neither counts and she is asked again.
+  it('counts one answer, at its first time and with her last choice, when the later entry says something else', () => {
+    const hard = {
+      ...first,
+      rating: 'hard',
+      durationMs: 1200,
+      masteryAtTime: { attribution: 'per-concept', byConcept: { imbrication: 'seed' } },
+      origin: 'practice-paper',
+    } as unknown as ReviewLogRecord;
+    const good = {
+      ...first,
+      timestamp: '2026-08-11T00:00:20-04:00',
+      rating: 'good',
+      wasUnsure: true,
+      durationMs: 21200,
+      masteryAtTime: { attribution: 'per-concept', byConcept: { imbrication: 'sprout' } },
+    } as unknown as ReviewLogRecord;
+    const counted = {
+      ...good,
+      timestamp: hard.timestamp,
+      durationMs: hard.durationMs,
+      masteryAtTime: hard.masteryAtTime,
+      origin: 'practice-paper',
+    };
+    for (const files of [
+      [[hard, rest], [good]],
+      [[good], [rest, hard]],
+    ]) {
+      const result = mergeReviewLogRecords(...files);
+      expect(result.records).toEqual([counted, rest]);
+      expect(result.conflicts).toEqual([{ eventId: 'dup', entries: [hard, good], counted }]);
+    }
+  });
+
+  // PROTECTION. Input: a first entry without a field that only a later one has. Result without it:
+  // the counted answer says that Olea believed something at a moment when nobody asked.
+  it('takes nothing from the later entry that belongs to the moment of the first', () => {
+    const { durationMs: _none, ...bare } = { ...first, durationMs: undefined };
+    const later = { ...first, timestamp: '2026-08-10T09:00:20-04:00', rating: 'again' as const };
+    const [counted] = mergeReviewLogRecords([bare as ReviewLogRecord, later]).records;
+    expect(counted).toEqual({ ...bare, rating: 'again' });
+    expect(counted).not.toHaveProperty('durationMs');
+  });
+
+  // PROTECTION. Input: copies of one of two entries. Result without it: the number of copies, or
+  // the order of the files, decides which choice was hers.
+  it('takes her last choice however many copies of the first there are', () => {
+    const later = { ...first, timestamp: '2026-08-10T09:00:20-04:00', rating: 'again' as const };
+    const { records } = mergeReviewLogRecords([first, later], [first], [{ ...first }]);
+    expect(records).toEqual([{ ...first, rating: 'again' }]);
+  });
+
+  it('counts neither when the last time carries two different choices', () => {
+    const later = { ...first, timestamp: '2026-08-10T09:00:20-04:00', rating: 'again' as const };
+    const other = { ...later, rating: 'hard' as const };
+    expect(mergeReviewLogRecords([first, later, other]).conflicts[0]?.counted).toBeNull();
+    const last = { ...other, timestamp: '2026-08-10T09:00:40-04:00', rating: 'easy' as const };
+    expect(mergeReviewLogRecords([later, first, other, last]).records).toEqual([
+      { ...first, rating: 'easy' },
+    ]);
+  });
+
+  // PROTECTION. Input: one id on answers to two questions, or on two kinds of event, minutes
+  // apart. Result without it: the later one is taken for her last word on the other question.
+  it.each([
+    ['another question', { instrumentId: 'qa:imbrication:2' }],
+    ['a set-aside', { kind: 'suspend' }],
+    ['an entry of another version', { schemaVersion: 5 }],
+  ])('counts neither, whatever their times, when one is %s', (_what, difference) => {
+    const other = { ...first, timestamp: '2026-08-10T09:05:00-04:00', ...difference };
+    const result = mergeReviewLogRecords([first, rest], [other as unknown as ReviewLogRecord]);
+    expect(result.records).toEqual([rest]);
+    expect(result.conflicts[0]?.counted).toBeNull();
+  });
+
+  it('counts it once however often it was written again, and beside exact copies', () => {
+    const second = { ...first, timestamp: '2026-08-10T09:01:00-04:00' };
+    const third = { ...first, timestamp: '2026-08-10T09:02:00-04:00' };
+    const result = mergeReviewLogRecords([third, second], [second, first], [first]);
+    expect(result.records).toEqual([first]);
+    expect(result.conflicts).toEqual([
+      { eventId: 'dup', entries: [first, second, third], counted: first },
+    ]);
+  });
+
+  it.each([
+    ['another rating', { rating: 'again' }],
+    ['another instrument', { instrumentId: 'qa:imbrication:2' }],
+    ['another concept', { conceptIds: ['bioturbation'] }],
+    ['a wasUnsure that differs', { wasUnsure: true }],
+    ['a field only one of them has', { compositionId: 'c-1' }],
+    // PROTECTION. Input: a field that shares its name with one set at the write,
+    // one level down. Result without it: a difference in what they say is missed.
+    ['a nested field', { selectionContext: { ...first.selectionContext, origin: 'x' } as never }],
+  ])(
+    'counts neither when they carry one time and contradict each other: %s',
+    (_what, difference) => {
+      const other = { ...first, ...difference } as ReviewLogRecord;
+      for (const files of [
+        [[first], [other, rest]],
+        [[other, rest], [first]],
+      ]) {
+        const result = mergeReviewLogRecords(...files);
+        expect(result.records).toEqual([rest]);
+        expect(result.conflicts).toHaveLength(1);
+        expect(result.conflicts[0]?.counted).toBeNull();
+        expect(result.conflicts[0]?.entries).toHaveLength(2);
+        expect(result.conflicts).toEqual(mergeReviewLogRecords(...[...files].reverse()).conflicts);
+      }
+    },
+  );
 });
 
 describe('mergeReviewLogRecords — commutative and idempotent (no coordination between devices)', () => {
@@ -197,18 +327,24 @@ describe('mergeReviewLogRecords — suspension events (D-020, F2.6)', () => {
     expect(result.records.map((r) => r.eventId)).toEqual(['r-early', 's1', 'r-late']);
   });
 
-  it('still throws when one eventId carries a suspend on one device and an unsuspend on another', () => {
-    // An id collision between two genuinely different events is a correctness
-    // bug, and "pick one" would make it invisible and unrecoverable (INV-4).
+  it('counts neither when one eventId carries a suspend on one device and an unsuspend on another', () => {
+    // An id collision between two genuinely different events: "pick one" would
+    // say something about her that the log does not know (INV-4).
     const suspend = suspension({ eventId: 'clash' });
     const unsuspend = suspension({ eventId: 'clash', kind: 'unsuspend' });
-    expect(() => mergeReviewLogRecords([suspend], [unsuspend])).toThrow(/clash/);
+    const result = mergeReviewLogRecords([suspend], [unsuspend]);
+    expect(result.records).toEqual([]);
+    expect(result.conflicts).toEqual([
+      { eventId: 'clash', entries: [suspend, unsuspend], counted: null },
+    ]);
   });
 
   it('a suspend and a review sharing an eventId is a collision too, not a union member coincidence', () => {
     const suspend = suspension({ eventId: 'clash' });
     const reviewed = record({ eventId: 'clash' });
-    expect(() => mergeReviewLogRecords([suspend], [reviewed])).toThrow(/clash/);
+    const result = mergeReviewLogRecords([suspend], [reviewed]);
+    expect(result.records).toEqual([]);
+    expect(result.conflicts.map(({ counted }) => counted)).toEqual([null]);
   });
 });
 

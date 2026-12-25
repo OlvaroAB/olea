@@ -7,13 +7,19 @@
  *
  * **Logs** — her review-event history and misconception history, both
  * durable vault content (`vault-artifact-delete.ts`'s module doc). Found by
- * `discoverOleaLayerPaths` (the same discovery the delete uses), then parsed
- * with `olea-core`'s own tolerant parsers (`parseReviewLog`,
- * `parseMisconceptionLog` — a corrupt trailing line is skipped, never fails
- * the whole export) and merged into one deduplicated, deterministically
- * ordered stream per log (`mergeReviewLogRecords`, `mergeMisconceptionEvents`)
- * so a multi-device vault exports one coherent timeline rather than one blob
- * per device file.
+ * `discoverOleaLayerPaths` (the same discovery the delete uses), then read
+ * with `olea-core`'s own tolerant readers (`readReviewLogContents`,
+ * `parseMisconceptionLog` and `mergeMisconceptionEvents` — a corrupt trailing
+ * line never fails the whole export) into one deduplicated, deterministically
+ * ordered stream per log, so a multi-device vault exports one coherent timeline
+ * rather than one blob per device file. `reviewLog` carries every kind of event
+ * in her review log, the ones that say she contested something included.
+ *
+ * **A log file that does not come through whole** — a line this build
+ * cannot read (cut off, damaged, or written by a later version), or two
+ * different entries under one id — also travels in `oleaFiles` as its exact
+ * text, so nothing in either log is missing from her export
+ * (`ol-egov.141.89.122.213.202.52`).
  *
  * **Olea's other files** (`oleaFiles`, `ol-egov.141.8.7`) — every other file
  * under `.olea/`: concept key records, relation caches and dispositions,
@@ -64,10 +70,11 @@ import {
   MISCONCEPTION_LOG_FOLDER,
   type MisconceptionEvent,
   mergeMisconceptionEvents,
-  mergeReviewLogRecords,
+  type ParseMisconceptionLogResult,
   parseMisconceptionLog,
-  parseReviewLog,
   REVIEW_LOG_FOLDER,
+  type ReviewLogFileContent,
+  readReviewLogContents,
   type VaultInstrumentRecord,
   type VaultPath,
   type VaultSource,
@@ -100,7 +107,10 @@ export interface PrivacyExportBundle {
   readonly reviewLog: readonly ReviewLogEntry[];
   readonly misconceptionLog: readonly MisconceptionEvent[];
   readonly instruments: readonly VaultInstrumentRecord[];
-  /** Every file under `.olea/` other than the event-log files parsed into the two logs above, sorted by path. */
+  /**
+   * Every file under `.olea/` other than the event-log files parsed into the two logs above, and
+   * each log file that did not come through whole (module doc). Sorted by path.
+   */
   readonly oleaFiles: readonly PrivacyExportFile[];
   /** Files under `.olea/` found but not readable, log files included — so a partial export says it is one. */
   readonly unreadableOleaPaths: readonly VaultPath[];
@@ -158,8 +168,8 @@ export async function buildPrivacyExportBundle(
   });
   const unreadableOleaPaths: VaultPath[] = [];
 
-  const reviewSources: ReviewLogEntry[][] = [];
-  const misconceptionSources: MisconceptionEvent[][] = [];
+  const reviewFiles: ReviewLogFileContent[] = [];
+  const misconceptionFiles: { file: PrivacyExportFile; parsed: ParseMisconceptionLogResult }[] = [];
   const oleaFiles: PrivacyExportFile[] = [];
   for (const path of layerPaths) {
     // Discovery returns only `.olea/` paths; checked again here because this is what leaves the vault.
@@ -168,15 +178,34 @@ export async function buildPrivacyExportBundle(
     if (content === null) {
       unreadableOleaPaths.push(path);
     } else if (isEventLogPath(path, REVIEW_LOG_FOLDER)) {
-      reviewSources.push([...parseReviewLog(content).records]);
+      reviewFiles.push({ path, content });
     } else if (isEventLogPath(path, MISCONCEPTION_LOG_FOLDER)) {
-      misconceptionSources.push([...parseMisconceptionLog(content).events]);
+      misconceptionFiles.push({ file: { path, content }, parsed: parseMisconceptionLog(content) });
     } else {
       oleaFiles.push({ path, content });
     }
   }
-  const reviewLog = mergeReviewLogRecords(...reviewSources).records;
-  const misconceptionLog = mergeMisconceptionEvents(...misconceptionSources).events;
+  const reading = readReviewLogContents(reviewFiles);
+  // One timeline again: the reading hands the disputes over apart, each list in time order.
+  const reviewLog = [...reading.records, ...reading.disputes].sort(
+    (a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp),
+  );
+  const { events: misconceptionLog, conflictingEventIds } = mergeMisconceptionEvents(
+    ...misconceptionFiles.map(({ parsed }) => parsed.events),
+  );
+  // PROTECTION. Input: a line of a later version, or two different entries under one id. Result
+  // without it: her export leaves them out and does not say so.
+  const notWhole = new Set(
+    [...reading.invalidLines, ...reading.conflicts.flatMap(({ lines }) => lines)].map(
+      ({ path }) => path,
+    ),
+  );
+  oleaFiles.push(...reviewFiles.filter(({ path }) => notWhole.has(path)));
+  for (const { file, parsed } of misconceptionFiles) {
+    const inDoubt = parsed.events.some(({ eventId }) => conflictingEventIds.includes(eventId));
+    if (inDoubt || parsed.invalidLines.length > 0) oleaFiles.push(file);
+  }
+  oleaFiles.sort((a, b) => (a.path < b.path ? -1 : 1));
   const settings =
     deps.dataHost === undefined ? null : await readContentDerivedSettings(deps.dataHost);
 

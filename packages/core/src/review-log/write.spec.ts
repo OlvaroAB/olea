@@ -177,6 +177,174 @@ describe('appendReviewLogRecord', () => {
     expect(parsed.invalidLines[0]?.raw).toBe(crashContent);
   });
 
+  // PROTECTION. Input: a file that holds a line of a later version. Result
+  // without it: writing one more answer loses what a newer install wrote.
+  it('INV-2: keeps a line it cannot read, byte for byte, when it adds one', async () => {
+    const later = '{"schemaVersion":99,"kind":"not-known-here","eventId":"later","ünï":"\\u00e9"}';
+    const path = reviewLogPath('2026-08-10', 'desktop');
+    await mkdir(join(tempRoot, '.olea', 'reviews'), { recursive: true });
+    await writeFile(join(tempRoot, path), `${later}\r\n`, 'utf8');
+
+    const source = new FolderSource(tempRoot);
+    const { record } = await appendReviewLogRecord(source, baseInput(), { deviceId: 'desktop' });
+    expect(await readFile(join(tempRoot, path), 'utf8')).toBe(
+      `${later}\r\n${JSON.stringify(record)}\n`,
+    );
+  });
+
+  describe('a review whose id the caller names (ol-egov.141.89.122.213.202.68)', () => {
+    const named = { deviceId: 'desktop', generateEventId: () => 'named-1' };
+    const path = join('.olea', 'reviews', '2026-08-10.desktop.jsonl');
+
+    it('is written once however often it is asked for, as it was first written', async () => {
+      const source = new FolderSource(tempRoot);
+      const first = await appendReviewLogRecord(source, baseInput(), named);
+      const bytes = await readFile(join(tempRoot, path), 'utf8');
+      const again = await appendReviewLogRecord(source, baseInput({ durationMs: 9 }), named);
+      expect(again).toEqual(first);
+      expect(await readFile(join(tempRoot, path), 'utf8')).toBe(bytes);
+    });
+
+    it('is written once when it is asked for twice at once', async () => {
+      const source = new FolderSource(tempRoot);
+      await Promise.all([
+        appendReviewLogRecord(source, baseInput(), named),
+        appendReviewLogRecord(source, baseInput({ durationMs: 9 }), named),
+      ]);
+      const { records } = parseReviewLog(await readFile(join(tempRoot, path), 'utf8'));
+      expect(records).toHaveLength(1);
+    });
+
+    // PROTECTION. Input: "good", saved though it was reported as not saved, then "again", then
+    // "good" once more. Result without it: a choice of hers is thrown away without a word.
+    it('takes another choice for the same answer as a second line, and returns the answer as it counts', async () => {
+      const source = new FolderSource(tempRoot);
+      const at = (timestamp: string, rating: 'good' | 'again') =>
+        appendReviewLogRecord(source, baseInput({ timestamp, rating }), named);
+      const first = await at('2026-08-10T09:00:00-04:00', 'good');
+      for (const [time, rating, lines] of [
+        ['2026-08-10T09:00:20-04:00', 'again', 2],
+        ['2026-08-10T09:00:30-04:00', 'again', 2],
+        ['2026-08-10T09:00:40-04:00', 'good', 3],
+      ] as const) {
+        const counted = { ...first.record, rating };
+        expect((await at(time, rating)).record).toEqual(counted);
+        const { records } = parseReviewLog(await readFile(join(tempRoot, path), 'utf8'));
+        expect(records).toHaveLength(lines);
+        expect(mergeReviewLogRecords(records).records).toEqual([counted]);
+      }
+    });
+
+    it('takes "was not sure" added at the second try as her last word', async () => {
+      const source = new FolderSource(tempRoot);
+      const first = await appendReviewLogRecord(source, baseInput(), named);
+      const again = await appendReviewLogRecord(
+        source,
+        baseInput({ timestamp: '2026-08-11T00:00:20-04:00', wasUnsure: true }),
+        { ...named, loggedEntries: [first.record] },
+      );
+      expect(again.record).toEqual({ ...first.record, wasUnsure: true });
+    });
+
+    it('is found in the log the caller has read when the day has changed since', async () => {
+      const source = new FolderSource(tempRoot);
+      const first = await appendReviewLogRecord(source, baseInput(), named);
+      const again = await appendReviewLogRecord(
+        source,
+        baseInput({ timestamp: '2026-08-11T09:00:00-04:00' }),
+        { ...named, loggedEntries: [first.record] },
+      );
+      expect(again).toEqual(first);
+      expect(await source.exists(reviewLogPath('2026-08-11', 'desktop'))).toBe(false);
+    });
+
+    // PROTECTION. Input: the id of one answer on an answer to another card.
+    // Result without it: that answer is lost, or two entries share one id.
+    it('is refused, and nothing is written, when the id stands on another card', async () => {
+      const source = new FolderSource(tempRoot);
+      await appendReviewLogRecord(source, baseInput(), named);
+      const bytes = await readFile(join(tempRoot, path), 'utf8');
+      await expect(
+        appendReviewLogRecord(source, baseInput({ instrumentId: 'qa:other:1' }), named),
+      ).rejects.toThrow(/already names another event/);
+      expect(await readFile(join(tempRoot, path), 'utf8')).toBe(bytes);
+    });
+  });
+
+  describe('a save that reports an error (ol-egov.141.89.122.213.202.52)', () => {
+    const path = reviewLogPath('2026-08-10', 'desktop');
+
+    /** A vault whose writes throw, each after leaving in the file what `leaves` makes of the text. */
+    function throwing(leaves: (text: string) => string | null, readable = true) {
+      const source = new FolderSource(tempRoot);
+      let failed = false;
+      return Object.assign(Object.create(source) as FolderSource, {
+        async read(at: string) {
+          if (failed && !readable) throw new Error('file is held');
+          return source.read(at);
+        },
+        async write(at: string, text: string) {
+          failed = true;
+          const left = leaves(text);
+          if (left !== null) await source.write(at, left);
+          throw new Error('disk said no');
+        },
+        async append(at: string, data: string) {
+          failed = true;
+          const left = leaves(data);
+          if (left !== null) await source.append(at, left);
+          throw new Error('disk said no');
+        },
+      });
+    }
+
+    // PROTECTION. Input: a write that reached the file and was reported as failed. Result without
+    // it: the screen stays, she answers again, and that choice is dropped or counted as a second.
+    it('is a save when the line stands in the file', async () => {
+      const { record } = await appendReviewLogRecord(
+        throwing((text) => text),
+        baseInput(),
+        {
+          deviceId: 'desktop',
+        },
+      );
+      expect(parseReviewLog(await readFile(join(tempRoot, path), 'utf8')).records).toEqual([
+        record,
+      ]);
+    });
+
+    // PROTECTION. Input: a write that failed, or got half way, or a file nobody can look into.
+    // Result without it: she is moved on from an answer that is not in her log.
+    it('is a failure when the line is not there, is cut off, or cannot be looked for', async () => {
+      const options = { deviceId: 'desktop' };
+      for (const vault of [
+        throwing(() => null),
+        throwing((text) => text.slice(0, -20)),
+        throwing((text) => text, false),
+      ]) {
+        await expect(appendReviewLogRecord(vault, baseInput(), options)).rejects.toThrow(
+          'disk said no',
+        );
+      }
+    });
+
+    it('is a save for a question set aside too', async () => {
+      const { record } = await appendSuspendRecord(
+        throwing((text) => text),
+        {
+          kind: 'suspend',
+          timestamp: '2026-08-10T09:00:00-04:00',
+          instrumentId: 'qa:imbrication:1',
+          conceptIds: ['imbrication'],
+        },
+        { deviceId: 'desktop' },
+      );
+      expect(parseReviewLog(await readFile(join(tempRoot, path), 'utf8')).records).toEqual([
+        record,
+      ]);
+    });
+  });
+
   it('validates before writing: a schema-invalid record throws and nothing is written', async () => {
     const source = new FolderSource(tempRoot);
     const invalid = {
@@ -1201,11 +1369,29 @@ describe('appendMisconceptionObservedRecord ([D-202], ol-egov.92)', () => {
     const first = await appendMisconceptionObservedRecord(source, observedInput(), {
       deviceId: 'desktop',
     });
-    const second = await appendMisconceptionObservedRecord(source, observedInput(), {
-      deviceId: 'desktop',
-    });
+    const second = await appendMisconceptionObservedRecord(
+      source,
+      observedInput({ reviewEventId: 'review-2' }),
+      { deviceId: 'desktop' },
+    );
 
     expect(first.record.misconceptionId).not.toBe(second.record.misconceptionId);
+  });
+
+  // PROTECTION. Input: the entry of one answer's pick, asked for twice, also at
+  // once. Result without it: one wrong pick counts as having happened twice.
+  it('writes one entry per review, and returns the one that stands (ol-egov.141.89.122.213.202.68)', async () => {
+    const source = new FolderSource(tempRoot);
+    const written = await Promise.all(
+      [0, 1].map(() =>
+        appendMisconceptionObservedRecord(source, observedInput(), { deviceId: 'desktop' }),
+      ),
+    );
+    const again = await appendMisconceptionObservedRecord(source, observedInput(), {
+      deviceId: 'desktop',
+    });
+    const [standing] = parseReviewLog(await readFile(join(tempRoot, again.path), 'utf8')).records;
+    expect([...written, again].map(({ record }) => record)).toEqual([standing, standing, standing]);
   });
 
   it('the Worker mints nothing into this event — the writer accepts no misconceptionId input at all', () => {

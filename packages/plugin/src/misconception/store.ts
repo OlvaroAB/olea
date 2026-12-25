@@ -118,7 +118,6 @@
  * record at all.
  */
 
-import type { ReviewLogEntry } from 'olea-contracts';
 import {
   calendarDayFromLocalDate,
   type McqMisconceptionPick,
@@ -128,10 +127,11 @@ import {
   mergeMisconceptionEvents,
   misconceptionLogPath,
   parseMisconceptionLog,
-  parseReviewLog,
   projectInstrumentValidity,
   projectMisconceptionsFromAllSources,
   REVIEW_LOG_FOLDER,
+  type ReviewLogFileContent,
+  readReviewLogContents,
   reviewLogPath,
   type VaultSource,
 } from 'olea-core';
@@ -210,11 +210,11 @@ export function createVaultMisconceptionStore(
           today,
           probeDays,
         );
-        const reviewEntries: ReviewLogEntry[] = [];
+        const reviewFiles: ReviewLogFileContent[] = [];
         for (const path of reviewPaths) {
-          const content = await deps.vault.read(path);
-          reviewEntries.push(...parseReviewLog(content).records);
+          reviewFiles.push({ path, content: await deps.vault.read(path) });
         }
+        const reviewEntries = readReviewLogContents(reviewFiles).records;
         // `[D-338]` item 3, `ol-3ux7.5.57.104`: current readings exclude the defect. A pick
         // observed on an instrument the validity fold proves invalid (a standing rejection, a
         // defect suspension) counts in no current reading; the review log itself is untouched.
@@ -233,7 +233,23 @@ export function createVaultMisconceptionStore(
           });
         }
 
-        return projectMisconceptionsFromAllSources(merged.events, mcqPicks);
+        // PROTECTION. Input: the note that a right answer moved a misconception, where the answer it
+        // names became "again" in the end or is not in the log. Result without it: a misconception
+        // fades on an answer she did not give. A note that names no answer counts as it always did.
+        const answered = new Set(
+          reviewEntries.flatMap((record) =>
+            record.kind === 'review' && record.rating !== 'again' ? [record.eventId] : [],
+          ),
+        );
+        const events = merged.events.filter(
+          (event) =>
+            event.kind !== 'resolution-evidence' ||
+            event.evidenceKind !== 'recall' ||
+            event.originReviewEventId === null ||
+            answered.has(event.originReviewEventId),
+        );
+
+        return projectMisconceptionsFromAllSources(events, mcqPicks);
       } catch {
         // "Could not read the vault" is not "no misconceptions" — same
         // honest-absence posture every other `today/data-source.ts` source

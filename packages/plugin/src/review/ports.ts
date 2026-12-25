@@ -135,25 +135,34 @@ export interface RecordReviewInput {
   readonly compositionId?: string;
   /**
    * Row 48 (`ol-egov.141.89.9.74`): the event id this review is to be written
-   * WITH, for a caller that named it before the write. `session.ts`'s
-   * `contestGrade` contests an answered quiz item before that item's review
-   * exists, so it pre-mints the review's id, hands it to the contest record
-   * (`GradeContestPort.contestGrade`'s `reviewId`), and hands the same id
-   * here; the dispute then names this exact record, never one a reader has to
-   * infer. `createVaultReviewLogPort` passes it to `appendReviewLogRecord` as
-   * its `generateEventId`, so it is the id the record carries, and the
-   * `misconception-observed` append below names it too.
+   * WITH, named by the caller before the write. `session.ts` mints one per
+   * answer, for two reasons:
    *
-   * `undefined` for every review nobody named beforehand (every review that
-   * was not contested first): the append mints its own id exactly as it always
-   * did, so the record is byte-for-byte what it was before this field. Only
-   * the id is supplied: the port reads nothing else from a pre-minted
-   * reference, and the record's content is decided the same way either way.
+   *   - `contestGrade` contests an answered quiz item before that item's review
+   *     exists, so it hands the id to the contest record
+   *     (`GradeContestPort.contestGrade`'s `reviewId`) and the same id here; the
+   *     dispute then names this exact record, never one a reader has to infer;
+   *   - an answer handed in again after a write that failed carries the id it
+   *     had, so it is recognised and stands in her log once
+   *     (`ol-egov.141.89.122.213.202.68`).
+   *
+   * `createVaultReviewLogPort` passes it to `appendReviewLogRecord` as its
+   * `generateEventId`, so it is the id the record carries, and the
+   * `misconception-observed` append below names it too. Only the id is
+   * supplied: the record's content is decided the same way either way. When it
+   * is `undefined` the append mints its own, and a second call is a second
+   * review.
    */
   readonly reviewEventId?: string;
 }
 
-/** Writes one D7.1 review-log record. The real implementation is `createVaultReviewLogPort` below. */
+/**
+ * Writes one D7.1 review-log record. The real implementation is `createVaultReviewLogPort` below.
+ *
+ * May reject after part of it is written. Calling it again with the same
+ * `reviewEventId` finishes what is missing and writes nothing twice; the
+ * answer keeps its first time, and says what she chose last.
+ */
 export interface ReviewLogPort {
   recordReview(input: RecordReviewInput): Promise<void>;
 }
@@ -304,7 +313,13 @@ export function createVaultReviewLogPort(
       const appendOptions =
         namedEventId === undefined
           ? { deviceId }
-          : { deviceId, generateEventId: () => namedEventId };
+          : {
+              deviceId,
+              generateEventId: () => namedEventId,
+              // A retry of this same answer: found here even when the day has
+              // changed since, and then nothing is written a second time.
+              loggedEntries: history.entries,
+            };
 
       const reviewResult = await appendReviewLogRecord(
         vault,
@@ -361,7 +376,8 @@ export function createVaultReviewLogPort(
         await appendMisconceptionObservedRecord(
           vault,
           {
-            timestamp: isoWithLocalOffset(now),
+            // The review's own time, which on a retry is when she answered.
+            timestamp: reviewResult.record.timestamp,
             instrumentId: input.instrument.instrumentId,
             conceptIds: [...conceptIds],
             reviewEventId: reviewResult.record.eventId,
@@ -387,13 +403,12 @@ export function createVaultReviewLogPort(
  * `createVaultSuspendPort` below for why the id alone was never
  * reconstructible after the fact.
  *
- * `ReviewSession` calls this port on every suspend, but **does not depend on
- * it for the in-session guarantee** — F2.6's suspend has two halves, and the
- * first, that a suspended item is not offered again for the rest of the
- * sitting, comes from `ReviewSession` removing the item from its own working
- * queue, which needs no persistence at all. This port is where the *durable*
- * half attaches — the item stays out of the queue on later days too, until it
- * is unsuspended.
+ * `ReviewSession` calls this port on every suspend. F2.6's suspend has two
+ * halves. The first, that a suspended item is not offered again for the rest
+ * of the sitting, comes from `ReviewSession` removing the item from its own
+ * working queue once this port has resolved; if it rejects, the item stays on
+ * screen. This port is where the *durable* half attaches — the item stays out
+ * of the queue on later days too, until it is unsuspended.
  */
 export interface SuspendPort {
   /**

@@ -25,6 +25,8 @@
  *
  * ## What never enters
  *
+ *   - **A repeated event.** One `eventId` is one review however many times it
+ *     is handed in (`../review-log/merge.ts`'s merge key).
  *   - **Suspension events.** Suspending does not move a schedule (F2.6:
  *     unsuspending returns the item exactly as it was). They are skipped, not
  *     "applied as a no-op".
@@ -40,15 +42,13 @@
  *
  * `compareByInstantThenEventId`, imported from `../review-log/merge.ts` rather
  * than kept as a private copy here (`ol-2jod.15`) — that module owns the ruled
- * total order (`ol-egov.20`: `(instant, deviceId, eventId)`), and this is its
- * single-device projection: sound whenever every entry being compared shares
- * one device identity, which is exactly this module's situation. Replay never
- * sees a `deviceId` — it is handed either a single device's own entries, or an
- * array some caller (a merge across devices) already folded into one ordered
- * whole — so there is no third device identity left to distinguish by the time
- * entries reach here, and the projection is provably the same order the full
- * comparator would give (see `merge.spec.ts` and the "shares merge.ts's order"
- * describe block in this module's own spec). Entries reach a caller from
+ * total order (`ol-egov.20`: `(instant, deviceId, eventId)`), and this is it
+ * without the device term: replay is never handed a `deviceId`. So two events
+ * from two devices at the very same instant replay by `eventId`, which can be
+ * the other way round from the array `../review-log/reading.ts` returned. Every
+ * caller still replays them alike, which is what the projection needs (see
+ * `merge.spec.ts` and the "shares merge.ts's order" describe block in this
+ * module's own spec). Entries reach a caller from
  * several devices' files in whatever order it read them, and FSRS is
  * emphatically order-dependent — replaying yesterday's Again after today's
  * Good produces a different state. Sorting here rather than trusting the
@@ -80,7 +80,7 @@ export interface ReplayResult {
   readonly states: ReadonlyMap<string, ReplayedInstrument>;
   /** Rated reviews actually replayed, across every instrument. Diagnostics. */
   readonly replayedCount: number;
-  /** Entries skipped because they are not a rated review — suspensions, explain-backs, null ratings. */
+  /** Entries skipped because they are not a rated review — suspensions, explain-backs, null ratings — or repeat one already replayed. */
   readonly skippedCount: number;
 }
 
@@ -101,8 +101,16 @@ export function replaySchedulerStates(
   const states = new Map<string, ReplayedInstrument>();
   let replayedCount = 0;
   let skippedCount = 0;
+  const seen = new Set<string>();
 
   for (const entry of ordered) {
+    // PROTECTION. Input: one answer handed in twice by a caller that did not
+    // come through the one reading. Result without it: two reviews scheduled.
+    if (seen.has(entry.eventId)) {
+      skippedCount += 1;
+      continue;
+    }
+    seen.add(entry.eventId);
     if (entry.kind !== 'review') {
       skippedCount += 1;
       continue;

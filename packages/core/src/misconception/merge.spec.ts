@@ -49,10 +49,21 @@ describe('mergeMisconceptionEvents', () => {
     expect(repeated.events).toEqual(once.events);
   });
 
-  it('throws when the same eventId appears with different content — a real collision, not a duplicate', () => {
+  // PROTECTION. Input: two different entries under one eventId (ol-egov.141.89.122.213.202.52).
+  // Result without it: one of them is claimed about her, or none of her misconceptions can be read.
+  it('counts neither of two different entries under one eventId, names the id, and keeps the rest', () => {
     const a = event({ eventId: 'e1', statement: 'First wording.' });
     const b = event({ eventId: 'e1', statement: 'Different wording, same id.' });
-    expect(() => mergeMisconceptionEvents([a], [b])).toThrow(/eventId/);
+    const rest = event({ eventId: 'e2', misconceptionId: 'm-2' });
+    for (const files of [
+      [[a, rest], [b]],
+      [[b], [rest, a], [a]],
+    ]) {
+      const result = mergeMisconceptionEvents(...files);
+      expect(result.events).toEqual([rest]);
+      expect(result.conflictingEventIds).toEqual(['e1']);
+    }
+    expect(mergeMisconceptionEvents([a, rest], [a]).conflictingEventIds).toEqual([]);
   });
 
   it('sorts merged output by timestamp instant, then eventId as a stable tiebreak', () => {

@@ -484,11 +484,12 @@ describe('row 48: a contested quiz answer names the review it later writes', () 
     expect(reviewLog.calls[0]?.reviewEventId).toBe(disputes[0]?.reviewId);
     // The suspended item's id was not carried onto the uncontested item.
     expect(reviewLog.calls[1]?.instrument.instrumentId).toBe('inst-mcq-3');
-    expect(Object.hasOwn(reviewLog.calls[1] as object, 'reviewEventId')).toBe(false);
+    const named = disputes.map((dispute) => dispute.reviewId);
+    expect(named).not.toContain(reviewLog.calls[1]?.reviewEventId);
     expect(disputes[0]?.reviewId).not.toBe(disputes[1]?.reviewId);
   });
 
-  it('writes a review nobody contested exactly as before: no id named, for a quiz item and for a recall card', async () => {
+  it('gives every answer an id of its own, contested or not, for a quiz item and for a recall card', async () => {
     const reviewLog = fakeReviewLog();
     const vault = memoryVault();
     const session = new ReviewSession(
@@ -505,9 +506,10 @@ describe('row 48: a contested quiz answer names the review it later writes', () 
     await session.rate('good');
 
     expect(reviewLog.calls).toHaveLength(2);
-    for (const call of reviewLog.calls) {
-      expect(Object.hasOwn(call, 'reviewEventId')).toBe(false);
-    }
+    const [quiz, card] = reviewLog.calls.map((call) => call.reviewEventId);
+    expect(quiz).toEqual(expect.any(String));
+    expect(card).toEqual(expect.any(String));
+    expect(quiz).not.toBe(card);
     expect(readLog(vault).disputes).toEqual([]);
   });
 

@@ -36,11 +36,8 @@
  * does not care about) a device id may still pass a bare
  * `readonly ReviewLogEntry[]`, exactly as before this ruling — it is treated
  * as carrying the empty string, which reproduces the pre-ruling
- * `(instant, eventId)` order exactly. **Wiring real per-file device ids from
- * `./path.ts`/`read.ts` into every production caller is separate work**,
- * gated on `ol-yk1c` (multi-device *discovery* — which files exist to read —
- * is still open); this module accepting the tag is what makes that wiring
- * possible without a second signature change later.
+ * `(instant, eventId)` order exactly. `./reading.ts` tags each file it
+ * is given this way, and is what every reader of the files goes through.
  *
  * A duplicated `eventId` that reaches this function tagged with two
  * *different* device ids (the same event content already synced onto more
@@ -67,10 +64,28 @@
  * `merge.spec.ts`'s clock-skew describe block for the test that pins this
  * down.
  *
- * A duplicate `eventId` whose *content* differs between occurrences is not
- * silently resolved by "first wins" — that would hide a real correctness
- * bug (an id collision, or two distinct events wrongly sharing an id) behind
- * an unrecoverable record, which INV-4 rules out. It throws instead.
+ * **Two different entries under one `eventId`** are a conflict: named in
+ * {@link MergeReviewLogResult.conflicts} with every entry that carries the id,
+ * never dropped in silence, never rewritten, and never a reason to lose the
+ * rest of the log. One id is one act of hers, and one act counts once, at the
+ * time of its first line and with her last word (the knowledge model's
+ * "Recorded learning evidence", [D-824]: capture repeats idempotently by event
+ * identity, and the original event keeps its original position).
+ *
+ *   - **They say the same thing**, and differ only in what is worked out at the
+ *     moment of writing ({@link SET_AT_THE_WRITE}): one act, written again. The
+ *     **earliest** counts, once. That is the pair a retry used to leave (she
+ *     tapped Next, the entry was written, the write after it failed, she tapped
+ *     Next again): she did answer, and she answered then.
+ *   - **They are answers to one instrument that say different things at
+ *     different times**: she chose again on a screen that had not moved, because
+ *     the first save looked as if it had failed. Every try takes the time of its
+ *     own tap, so the latest line carries her last word; when it was, how long
+ *     the question had been open and what Olea believed are the first line's.
+ *   - **Anything else** (two choices at one time, which is a line changed by
+ *     hand; another instrument; a suspend against an unsuspend): **neither**
+ *     counts. The log cannot say which of them happened, so nothing is claimed
+ *     from either. `./reading.ts` reports both as lines it could not use.
  *
  * **Every kind of entry merges the same way (D-020).** Suspend and unsuspend
  * events are merged alongside review events with no special case: `eventId`
@@ -89,6 +104,17 @@ export interface MergeReviewLogResult {
   readonly records: readonly ReviewLogEntry[];
   /** `eventId`s that appeared more than once across the merged inputs — detected, not swallowed. */
   readonly duplicateEventIds: readonly string[];
+  /** Ids that more than one *different* entry carries, sorted by id — see the module doc. */
+  readonly conflicts: readonly ReviewLogConflict[];
+}
+
+/** One `eventId` that different entries carry. */
+export interface ReviewLogConflict {
+  readonly eventId: string;
+  /** Every different entry under the id, earliest first. At least two. */
+  readonly entries: readonly ReviewLogEntry[];
+  /** What stands in `records` for them, see the module doc; `null` when nothing does. */
+  readonly counted: ReviewLogEntry | null;
 }
 
 /**
@@ -125,6 +151,67 @@ function sameContent(a: ReviewLogEntry, b: ReviewLogEntry): boolean {
 }
 
 /**
+ * The fields that are worked out when an entry is written, so that writing one
+ * act a second time changes them: when, how long the card had been open, what
+ * Olea believed just before, and the label only the first review of an item
+ * carries. A field that is not named here makes two entries contradict each
+ * other, so a field added later is never waved through by this list.
+ */
+const SET_AT_THE_WRITE: ReadonlySet<string> = new Set([
+  'timestamp',
+  'durationMs',
+  'masteryAtTime',
+  'origin',
+]);
+
+function whatItSays(entry: ReviewLogEntry): string {
+  return JSON.stringify(Object.entries(entry).filter(([field]) => !SET_AT_THE_WRITE.has(field)));
+}
+
+/** Two lines of one answer: the same kind of entry, in the same form, about the same instrument. */
+function sameAnswer(a: ReviewLogEntry, b: ReviewLogEntry): boolean {
+  return (
+    a.kind === 'review' &&
+    b.kind === 'review' &&
+    a.instrumentId === b.instrumentId &&
+    a.schemaVersion === b.schemaVersion
+  );
+}
+
+/** What `last` says, with everything that belongs to the moment of writing taken from `first`. */
+function saidLastAtTheFirstTime(first: ReviewLogEntry, last: ReviewLogEntry): ReviewLogEntry {
+  return Object.fromEntries([
+    ...Object.entries(last).filter(([field]) => !SET_AT_THE_WRITE.has(field)),
+    ...Object.entries(first).filter(([field]) => SET_AT_THE_WRITE.has(field)),
+  ]) as unknown as ReviewLogEntry;
+}
+
+/** What counts for one id's different entries, earliest first — see the module doc. */
+function countedOf(entries: readonly ReviewLogEntry[]): ReviewLogEntry | null {
+  const first = entries[0];
+  const last = entries.at(-1);
+  if (first === undefined || last === undefined) return null;
+  if (new Set(entries.map(whatItSays)).size === 1) return first;
+  // PROTECTION. Input: two choices at the latest time, or an id that also stands on another
+  // question. Result without it: the order of two lines of one time decides what she is told she
+  // chose, or an answer to one question is taken for her last word on another.
+  const latest = entries.filter((e) => Date.parse(e.timestamp) === Date.parse(last.timestamp));
+  if (new Set(latest.map(whatItSays)).size > 1) return null;
+  if (!entries.every((entry) => sameAnswer(entry, first))) return null;
+  return saidLastAtTheFirstTime(first, last);
+}
+
+/** Resolves one id's different entries. The same answer in whatever order they were read. */
+function conflictOf(eventId: string, found: readonly ReviewLogEntry[]): ReviewLogConflict {
+  const entries = [...found].sort((a, b) => {
+    const byInstant = Date.parse(a.timestamp) - Date.parse(b.timestamp);
+    if (byInstant !== 0) return byInstant;
+    return JSON.stringify(a) < JSON.stringify(b) ? -1 : 1;
+  });
+  return { eventId, entries, counted: countedOf(entries) };
+}
+
+/**
  * The single-device projection of the ruled total order `(instant, deviceId,
  * eventId)` — compares by `(instant, eventId)` only, dropping the middle
  * term. That is a sound projection, not an approximation, whenever every
@@ -156,19 +243,18 @@ export function mergeReviewLogRecords(...sources: readonly MergeSource[]): Merge
   // sources — see the module doc on why "smallest" rather than "first seen".
   const deviceIdByEventId = new Map<string, string>();
   const duplicateEventIds = new Set<string>();
+  const differing = new Map<string, ReviewLogEntry[]>();
 
   for (const source of sources) {
     const deviceId = deviceIdOf(source);
     for (const record of recordsOf(source)) {
       const prior = byEventId.get(record.eventId);
       if (prior !== undefined) {
-        if (!sameContent(prior, record)) {
-          throw new Error(
-            `mergeReviewLogRecords: eventId ${JSON.stringify(record.eventId)} appears twice ` +
-              'with different content — an eventId must uniquely identify one event.',
-          );
-        }
         duplicateEventIds.add(record.eventId);
+        const found = differing.get(record.eventId) ?? [prior];
+        if (!found.some((entry) => sameContent(entry, record))) {
+          differing.set(record.eventId, [...found, record]);
+        }
       } else {
         byEventId.set(record.eventId, record);
       }
@@ -177,6 +263,16 @@ export function mergeReviewLogRecords(...sources: readonly MergeSource[]): Merge
         deviceIdByEventId.set(record.eventId, deviceId);
       }
     }
+  }
+
+  // PROTECTION. Input: two different entries under one id. Result without it:
+  // whichever file was read first decides what she is told she did.
+  const conflicts = [...differing]
+    .map(([eventId, found]) => conflictOf(eventId, found))
+    .sort((a, b) => (a.eventId < b.eventId ? -1 : 1));
+  for (const { eventId, counted } of conflicts) {
+    if (counted === null) byEventId.delete(eventId);
+    else byEventId.set(eventId, counted);
   }
 
   const records = [...byEventId.values()].sort((a, b) => {
@@ -191,5 +287,5 @@ export function mergeReviewLogRecords(...sources: readonly MergeSource[]): Merge
     return compareByInstantThenEventId(a, b);
   });
 
-  return { records, duplicateEventIds: [...duplicateEventIds].sort() };
+  return { records, duplicateEventIds: [...duplicateEventIds].sort(), conflicts };
 }

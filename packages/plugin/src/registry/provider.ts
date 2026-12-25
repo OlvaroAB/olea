@@ -207,7 +207,6 @@ import {
   type RegistrySuspectSectionInstrumentEvidence,
   readConceptKeyCanonicalIndex,
   readContentRecord,
-  readReviewLogFile,
   readReviewLogHistory,
   renameConcept as renameConceptOverride,
   reviewLogPath,
@@ -622,34 +621,6 @@ async function additionalReviewLogPaths(
 }
 
 /**
- * F8.4b's `[D-095]` contested marker needs dispute records, and
- * `readReviewLogHistory` (`../../core/session/history.ts`) deliberately
- * does not surface them — `../../core/review-log/parse.ts`'s own doc says
- * why: a dispute is a different question from "every review event," so no
- * consumer switching exhaustively over `ReviewLogEntry['kind']` has to grow
- * an arm it has nothing to say about. `session/history.ts` sits outside
- * this bead's `owns`, so rather than widen it, this re-reads exactly the
- * `files` `readReviewLogHistory` already reported as read — no new
- * discovery, no new merge policy, just the one field that walk drops.
- *
- * **No dedup, and none is needed.** `quarantinedGradeInstrumentIds`
- * (`../../core/review-log/contest.ts`) only ever turns its input into a
- * SET of instrument ids; feeding it the same dispute record twice (a
- * genuine possibility if a record were ever duplicated across files, which
- * `ol-egov.20`'s per-device-per-day file convention does not produce in
- * practice) changes nothing about the resulting set. A second I/O pass per
- * `load()` is the accepted cost — this provider's own module doc already
- * states "no cache... recomputes from scratch every time."
- */
-async function disputesFromFiles(
-  vault: VaultSource,
-  files: readonly VaultPath[],
-): Promise<readonly DisputeLogRecord[]> {
-  const reads = await Promise.all(files.map((path) => readReviewLogFile(vault, path)));
-  return reads.flatMap((read) => read.disputes);
-}
-
-/**
  * F8.4a's `[D-176]` note-offer gate needs F4.2's per-course ranking —
  * see this module's own doc for why this is a third `composeOracleRanking`
  * caller rather than a second ranking algorithm. Own try/catch, deliberately
@@ -776,8 +747,7 @@ function withheldIdentityFor(
  * the SAME `enumeration` `loadModel` below already walks for every other reading, no second vault
  * pass. Duplicated from `../grove/provider.ts#withheldInstrumentsFromEnumeration` rather than
  * imported — that file sits outside this bead's `owns`, the same "different bead's owns" reasoning
- * this codebase already documents for its other small cross-bead duplicates (e.g. this file's own
- * `disputesFromFiles`, mirroring `../grove/provider.ts`'s twin of the same name).
+ * this codebase already documents for its other small cross-bead duplicates.
  *
  * **`[D-396]` (`ol-v7r5.101`) adds `identity`/`rejectedAs` per item**, via `withheldIdentityFor`
  * above and `provenInvalid` (the SAME `projectInstrumentValidity` fold `./view.ts`'s reject/restore
@@ -834,7 +804,7 @@ const EMPTY_PENDING_REVALIDATION_MAP: ReadonlyMap<string, boolean> = new Map();
  * `resolveCitationPendingRevalidation` and `review/open-session.ts`'s
  * `pendingRevalidationInstrumentIdsFrom` function-for-function — duplicated rather than shared,
  * the same "different bead's owns, and this is a few lines" precedent both of those files' own
- * docs already state for themselves (and `disputesFromFiles` above states for this same file).
+ * docs already state for themselves.
  * Re-checks each candidate's PERSISTED currency via `isPendingRevalidationCurrent` rather than
  * trusting `loadAll()`'s snapshot alone — the store's own revision-scoping, so a late result for
  * an earlier edit is discarded rather than acted on. An instrument with no pending fact at all,
@@ -933,27 +903,21 @@ function createLoadModel(
       const probeDays = deps.probeDays ?? SCHEDULING_HISTORY_PROBE_DAYS;
       const additionalPaths = await additionalReviewLogPaths(today, probeDays, deps.deviceId);
 
-      const [{ entries, files }, enumeration, storedOverrides, vaultNoteTitles] = await Promise.all(
-        [
+      const [{ entries, disputes }, enumeration, storedOverrides, vaultNoteTitles] =
+        await Promise.all([
           readReviewLogHistory(deps.vault, { additionalPaths }),
           // `[D-357]`: the permanent concept key — the key her review log carries, and the key a
           // rename or withdrawal is stored under, so Today reads the same override for it.
           enumerateVaultInstruments(deps.vault, { concepts: { stampConceptKeys: true } }),
           overridesStore.load(),
           vaultNoteTitlesFrom(deps.vault),
-        ],
-      );
+        ]);
       // `[D-378]`: renames and withdrawals by concept identity — one stored under a superseded
       // duplicate's key reads on the canonical row (module doc, "Overrides by concept identity").
       const overrides = resolveRegistryOverridesThroughCanonicalKeys(
         storedOverrides,
         await canonicalKeysOrAsStored(deps.vault),
       );
-      // `disputes` feeds `courseRankingsForNoteOffer`'s own `composeOracleRanking` call
-      // (`ol-egov.141.89.9.69`) as well as `buildRegistryModel` below, so it is read
-      // ahead of that Promise.all rather than alongside it — the one dependency between
-      // these otherwise-independent reads.
-      const disputes = await disputesFromFiles(deps.vault, files);
       const suspendedIds = suspendedInstrumentIds(entries);
       // `ol-egov.141.89.9.98` ([D-522], [D-536]): "Being checked" lists only what the
       // citation-revision pass is still checking. It leaves a suspended question with a check owed

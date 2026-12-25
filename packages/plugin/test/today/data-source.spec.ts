@@ -3112,3 +3112,58 @@ describe('F6.5(b) — the Today trends source reads the composition log (ol-egov
     });
   });
 });
+
+describe('readReviewHistory — the same reading the session takes', () => {
+  // PROTECTION. Input: one event in two files. Result without it: Today and the
+  // stamp written on each new answer count it as two answers.
+  it('reads an event that stands in two files once', async () => {
+    const line = reviewLine('2026-08-10', 'a');
+    const { vault } = fakeVault(
+      {
+        [logPath('2026-08-10', DEVICE)]: `${line}\n`,
+        [logPath('2026-08-10', 'olea-herphone01')]: `${line}\n${line}\n`,
+      },
+      { listSeesDotFolder: true },
+    );
+    const history = await readReviewHistory(vault, DEVICE, { today: '2026-08-10' });
+    expect(history.entries.map((entry) => entry.eventId)).toEqual(['a']);
+  });
+
+  it('puts two events of one instant on two devices in the order the session reads them', async () => {
+    const { vault } = fakeVault(
+      {
+        [logPath('2026-08-10', 'olea-aaa')]: `${reviewLine('2026-08-10', 'zzz')}\n`,
+        [logPath('2026-08-10', 'olea-bbb')]: `${reviewLine('2026-08-10', 'aaa')}\n`,
+      },
+      { listSeesDotFolder: true },
+    );
+    const today = await readReviewHistory(vault, 'olea-bbb', { today: '2026-08-10' });
+    const session = await readReviewLogHistory(vault);
+    expect(today.entries.map((entry) => entry.eventId)).toEqual(['zzz', 'aaa']);
+    expect(session.entries).toEqual(today.entries);
+  });
+
+  // PROTECTION. Input: an answer written again under its id a day later. Result
+  // without it: Today fails to load, or shows one answer as two.
+  it('reads a log that holds one answer written twice, and the rest of it', async () => {
+    const files = {
+      [logPath('2026-08-09', DEVICE)]: `${reviewLine('2026-08-09', 'a')}\n`,
+      [logPath('2026-08-10', DEVICE)]:
+        `${reviewLine('2026-08-10', 'a')}\n${reviewLine('2026-08-10', 'b')}\n`,
+    };
+    const { vault } = fakeVault(files, { listSeesDotFolder: true });
+    const today = await readReviewHistory(vault, DEVICE, { today: '2026-08-10' });
+    expect(today.entries.map((entry) => [entry.eventId, entry.timestamp.slice(0, 10)])).toEqual([
+      ['a', '2026-08-09'],
+      ['b', '2026-08-10'],
+    ]);
+    const session = await readReviewLogHistory(vault);
+    expect(session.entries).toEqual(today.entries);
+    expect(session.conflicts.map(({ eventId, lines }) => [eventId, lines.length])).toEqual([
+      ['a', 2],
+    ]);
+    for (const [path, content] of Object.entries(files)) {
+      expect(await vault.read(path)).toBe(content);
+    }
+  });
+});
