@@ -215,6 +215,37 @@ describe('appendReviewLogRecord', () => {
       expect(records).toHaveLength(1);
     });
 
+    // PROTECTION. Input: "good", saved though it was reported as not saved, then "again", then
+    // "good" once more. Result without it: a choice of hers is thrown away without a word.
+    it('takes another choice for the same answer as a second line, and returns the answer as it counts', async () => {
+      const source = new FolderSource(tempRoot);
+      const at = (timestamp: string, rating: 'good' | 'again') =>
+        appendReviewLogRecord(source, baseInput({ timestamp, rating }), named);
+      const first = await at('2026-08-10T09:00:00-04:00', 'good');
+      for (const [time, rating, lines] of [
+        ['2026-08-10T09:00:20-04:00', 'again', 2],
+        ['2026-08-10T09:00:30-04:00', 'again', 2],
+        ['2026-08-10T09:00:40-04:00', 'good', 3],
+      ] as const) {
+        const counted = { ...first.record, rating };
+        expect((await at(time, rating)).record).toEqual(counted);
+        const { records } = parseReviewLog(await readFile(join(tempRoot, path), 'utf8'));
+        expect(records).toHaveLength(lines);
+        expect(mergeReviewLogRecords(records).records).toEqual([counted]);
+      }
+    });
+
+    it('takes "was not sure" added at the second try as her last word', async () => {
+      const source = new FolderSource(tempRoot);
+      const first = await appendReviewLogRecord(source, baseInput(), named);
+      const again = await appendReviewLogRecord(
+        source,
+        baseInput({ timestamp: '2026-08-11T00:00:20-04:00', wasUnsure: true }),
+        { ...named, loggedEntries: [first.record] },
+      );
+      expect(again.record).toEqual({ ...first.record, wasUnsure: true });
+    });
+
     it('is found in the log the caller has read when the day has changed since', async () => {
       const source = new FolderSource(tempRoot);
       const first = await appendReviewLogRecord(source, baseInput(), named);

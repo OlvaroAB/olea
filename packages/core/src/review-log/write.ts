@@ -61,6 +61,7 @@ import { withPathQueue } from '../vault/path-queue.js';
 import type { VaultPath, VaultSource } from '../vault/types.js';
 import { writeContentRecord } from './content-store.js';
 import type { DisputeLogRecordInput } from './contest-record.js';
+import { mergeReviewLogRecords } from './merge.js';
 import { parseReviewLog } from './parse.js';
 import { REVIEW_LOG_FOLDER, reviewLogPath } from './path.js';
 import {
@@ -487,24 +488,29 @@ async function holdsText(vault: VaultSource, path: VaultPath, text: string): Pro
 }
 
 /**
- * The review `entries` already holds under `record`'s id, or `undefined`.
+ * What counts, by `./merge.ts`, of the lines `entries` holds for `record`'s
+ * answer; `undefined` when there is none or none counts.
  *
  * Throws when the id stands on something else (another kind of event, or a
- * review of another instrument): writing would put two different entries under
+ * review of another instrument): writing would put two different acts under
  * one id, and returning it would lose this answer without a word.
  */
-function reviewUnderSameId(
+function answerUnderSameId(
   entries: readonly ReviewLogEntry[],
   record: ReviewLogRecord,
 ): ReviewLogRecord | undefined {
-  const existing = entries.find((entry) => entry.eventId === record.eventId);
-  if (existing === undefined) return undefined;
-  if (existing.kind !== 'review' || existing.instrumentId !== record.instrumentId) {
+  const lines = entries.filter((entry) => entry.eventId === record.eventId);
+  if (lines.some((e) => e.kind !== 'review' || e.instrumentId !== record.instrumentId)) {
     throw new Error(
       `appendReviewLogRecord: eventId ${JSON.stringify(record.eventId)} already names another event`,
     );
   }
-  return existing;
+  return mergeReviewLogRecords(lines).records.find((entry) => entry.kind === 'review');
+}
+
+/** The part of an answer that is her own choice. */
+function herChoice({ rating, wasUnsure, correctness }: ReviewLogRecord): string {
+  return JSON.stringify([rating, wasUnsure, correctness]);
 }
 
 /**
@@ -512,10 +518,11 @@ function reviewUnderSameId(
  *
  * **Idempotent on an id the caller names.** A caller that hands in the id
  * (`generateEventId`) can ask again after a failure it cannot see into: if her
- * log already holds a review of this instrument under that id, nothing is
- * written and that review is returned as it stands. The knowledge model's
- * "Recorded learning evidence" ([D-824]): capture repeats idempotently by
- * event identity, and the original event keeps its position.
+ * log already holds this answer with the same choice, nothing is written. If
+ * she has chosen something else since, that is a second line under the same id,
+ * and `./merge.ts` reads the two as one answer: her last choice, at the time of
+ * the first. Either way the answer is returned as it now counts, so what is
+ * written about it next is dated as it is.
  *
  * Throws — before any write — if the fully-stamped record fails the frozen
  * schema. This is the one guard standing between a future caller bug (a
@@ -611,25 +618,28 @@ export async function appendReviewLogRecord(
   // PROTECTION. Input: the same answer handed in again under the id it was
   // written with, because the write after it failed, or because Next was tapped
   // twice. Result without it: the answer stands in her log twice.
-  const logged = reviewUnderSameId(options.loggedEntries ?? [], record);
-  if (logged !== undefined) {
-    return {
-      record: logged,
-      path: reviewLogPath(localDateOf(logged.timestamp), options.deviceId),
-    };
-  }
+  let lines: readonly ReviewLogEntry[] = [];
   const { path, existing } = await appendEntryLineUnlessPresent(
     vault,
     record,
     options.deviceId,
     (text) => {
-      if (!text.includes(JSON.stringify(record.eventId))) return undefined;
-      const { records, disputes } = parseReviewLog(text);
-      return reviewUnderSameId([...records, ...disputes], record);
+      lines = options.loggedEntries ?? [];
+      if (text.includes(JSON.stringify(record.eventId))) {
+        const { records, disputes } = parseReviewLog(text);
+        lines = [...lines, ...records, ...disputes];
+      }
+      const logged = answerUnderSameId(lines, record);
+      return logged !== undefined && herChoice(logged) === herChoice(record) ? logged : undefined;
     },
   );
-
-  return { record: existing ?? record, path };
+  if (existing !== undefined) {
+    return {
+      record: existing,
+      path: reviewLogPath(localDateOf(existing.timestamp), options.deviceId),
+    };
+  }
+  return { record: answerUnderSameId([...lines, record], record) ?? record, path };
 }
 
 /**

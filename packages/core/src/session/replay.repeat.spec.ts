@@ -56,7 +56,16 @@ describe('what a repeat, a pair and a tie do to her card dates', () => {
     );
   });
 
-  it('two entries that contradict each other leave the dates as they were before both', () => {
+  // PROTECTION. Input: "good", saved without her knowing, then "again". Result without it: the
+  // question moves away on a choice she took back.
+  it('a second choice for one answer gives the dates of that choice, made at the first time', () => {
+    const second = review({ timestamp: '2026-08-10T09:00:30.000Z', rating: 'again' });
+    expect(datesOf(file('laptop', before, review({}), second))).toEqual(
+      datesOf(file('laptop', before, review({ rating: 'again' }))),
+    );
+  });
+
+  it('two entries of one time that contradict each other leave the dates as they were before both', () => {
     const other = review({ rating: 'again' });
     expect(datesOf(file('laptop', before, review({})), file('phone', other))).toEqual(
       datesOf(file('laptop', before)),

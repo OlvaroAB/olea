@@ -67,20 +67,25 @@
  * **Two different entries under one `eventId`** are a conflict: named in
  * {@link MergeReviewLogResult.conflicts} with every entry that carries the id,
  * never dropped in silence, never rewritten, and never a reason to lose the
- * rest of the log. Which of them counts follows the knowledge model's
- * "Recorded learning evidence" ([D-824]): capture repeats idempotently by
- * event identity, a collision whose payload differs is refused, and the
- * original event keeps its original position.
+ * rest of the log. One id is one act of hers, and one act counts once, at the
+ * time of its first line and with her last word (the knowledge model's
+ * "Recorded learning evidence", [D-824]: capture repeats idempotently by event
+ * identity, and the original event keeps its original position).
  *
  *   - **They say the same thing**, and differ only in what is worked out at the
  *     moment of writing ({@link SET_AT_THE_WRITE}): one act, written again. The
  *     **earliest** counts, once. That is the pair a retry used to leave (she
  *     tapped Next, the entry was written, the write after it failed, she tapped
  *     Next again): she did answer, and she answered then.
- *   - **They say different things** (another rating, another instrument, a
- *     suspend against an unsuspend): **neither** counts. One of them is not
- *     what happened and the log cannot say which, so nothing is claimed from
- *     either. `./reading.ts` reports both as lines it could not use.
+ *   - **They are answers to one instrument that say different things at
+ *     different times**: she chose again on a screen that had not moved, because
+ *     the first save looked as if it had failed. Every try takes the time of its
+ *     own tap, so the latest line carries her last word; when it was, how long
+ *     the question had been open and what Olea believed are the first line's.
+ *   - **Anything else** (two choices at one time, which is a line changed by
+ *     hand; another instrument; a suspend against an unsuspend): **neither**
+ *     counts. The log cannot say which of them happened, so nothing is claimed
+ *     from either. `./reading.ts` reports both as lines it could not use.
  *
  * **Every kind of entry merges the same way (D-020).** Suspend and unsuspend
  * events are merged alongside review events with no special case: `eventId`
@@ -108,7 +113,7 @@ export interface ReviewLogConflict {
   readonly eventId: string;
   /** Every different entry under the id, earliest first. At least two. */
   readonly entries: readonly ReviewLogEntry[];
-  /** The one of them that stands in `records`; `null` when they contradict each other and none does. */
+  /** What stands in `records` for them, see the module doc; `null` when nothing does. */
   readonly counted: ReviewLogEntry | null;
 }
 
@@ -163,15 +168,47 @@ function whatItSays(entry: ReviewLogEntry): string {
   return JSON.stringify(Object.entries(entry).filter(([field]) => !SET_AT_THE_WRITE.has(field)));
 }
 
-/** Resolves one id's different entries — see the module doc. The same answer in whatever order they were read. */
+/** Two lines of one answer: the same kind of entry, in the same form, about the same instrument. */
+function sameAnswer(a: ReviewLogEntry, b: ReviewLogEntry): boolean {
+  return (
+    a.kind === 'review' &&
+    b.kind === 'review' &&
+    a.instrumentId === b.instrumentId &&
+    a.schemaVersion === b.schemaVersion
+  );
+}
+
+/** What `last` says, with everything that belongs to the moment of writing taken from `first`. */
+function saidLastAtTheFirstTime(first: ReviewLogEntry, last: ReviewLogEntry): ReviewLogEntry {
+  return Object.fromEntries([
+    ...Object.entries(last).filter(([field]) => !SET_AT_THE_WRITE.has(field)),
+    ...Object.entries(first).filter(([field]) => SET_AT_THE_WRITE.has(field)),
+  ]) as unknown as ReviewLogEntry;
+}
+
+/** What counts for one id's different entries, earliest first — see the module doc. */
+function countedOf(entries: readonly ReviewLogEntry[]): ReviewLogEntry | null {
+  const first = entries[0];
+  const last = entries.at(-1);
+  if (first === undefined || last === undefined) return null;
+  if (new Set(entries.map(whatItSays)).size === 1) return first;
+  // PROTECTION. Input: two choices at the latest time, or an id that also stands on another
+  // question. Result without it: the order of two lines of one time decides what she is told she
+  // chose, or an answer to one question is taken for her last word on another.
+  const latest = entries.filter((e) => Date.parse(e.timestamp) === Date.parse(last.timestamp));
+  if (new Set(latest.map(whatItSays)).size > 1) return null;
+  if (!entries.every((entry) => sameAnswer(entry, first))) return null;
+  return saidLastAtTheFirstTime(first, last);
+}
+
+/** Resolves one id's different entries. The same answer in whatever order they were read. */
 function conflictOf(eventId: string, found: readonly ReviewLogEntry[]): ReviewLogConflict {
   const entries = [...found].sort((a, b) => {
     const byInstant = Date.parse(a.timestamp) - Date.parse(b.timestamp);
     if (byInstant !== 0) return byInstant;
     return JSON.stringify(a) < JSON.stringify(b) ? -1 : 1;
   });
-  const agree = new Set(entries.map(whatItSays)).size === 1;
-  return { eventId, entries, counted: agree ? (entries[0] ?? null) : null };
+  return { eventId, entries, counted: countedOf(entries) };
 }
 
 /**

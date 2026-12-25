@@ -129,6 +129,47 @@ describe('Next tapped again after a write that failed', () => {
     expect(session.getViewModel().phase).toBe('complete');
   });
 
+  // PROTECTION. Input: a save nobody could look into, then another choice for the same answer.
+  // Result without it: that choice is dropped without a word, or counts as a second answer.
+  it('takes her last choice for one answer, at the time she first gave it', async () => {
+    const vault = failingVault();
+    const clock = fixedClock(FIRST_TAP);
+    const session = sessionOver(vault, clock, { queue: [queueItem(qaFixture())] });
+    await session.start();
+    session.reveal();
+    vault.failNextWriteNaming('"kind":"review"', 'unread');
+    await expect(session.rate('hard')).rejects.toThrow('vault write failed');
+    clock.advance(20_000);
+    await session.rate('good');
+
+    const { entries } = await readReviewLogHistory(vault);
+    expect(entries).toMatchObject([{ kind: 'review', rating: 'good', wasUnsure: false }]);
+    expect(Date.parse(entries[0]?.timestamp ?? '')).toBe(Date.parse(FIRST_TAP));
+  });
+
+  // PROTECTION. Input: the same for a quiz question, where she adds "wasn't sure" before the second
+  // Next. Result without it: her doubt is lost, or the wrong pick is noted for another answer.
+  it('takes "wasn\'t sure" added before the second Next', async () => {
+    const vault = failingVault();
+    const clock = fixedClock(FIRST_TAP);
+    const session = sessionOver(vault, clock);
+    await session.start();
+    await session.mcqAnswer(1);
+    vault.failNextWriteNaming('"kind":"review"', 'unread');
+    await expect(session.mcqNext()).rejects.toThrow('vault write failed');
+    clock.advance(24 * 60 * 60 * 1000);
+    session.mcqToggleGuessed();
+    await session.mcqNext();
+
+    const { entries } = await readReviewLogHistory(vault);
+    const [answer] = entries.filter((entry) => entry.kind === 'review');
+    expect(entries.filter((entry) => entry.kind === 'review')).toHaveLength(1);
+    expect(answer?.wasUnsure).toBe(true);
+    expect(entries.filter((entry) => entry.kind === 'misconception-observed')).toMatchObject([
+      { reviewEventId: answer?.eventId, timestamp: answer?.timestamp },
+    ]);
+  });
+
   // PROTECTION. Input: the retry comes after midnight, so it would go into the
   // next day's file. Result without it: the answer stands in two files.
   it('writes the answer once when the retry falls on the next day', async () => {

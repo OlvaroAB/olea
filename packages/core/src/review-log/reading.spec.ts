@@ -87,7 +87,26 @@ describe('readReviewLogContents', () => {
     ]);
   });
 
-  // PROTECTION. Input: two entries under one id that contradict each other.
+  // PROTECTION. Input: "good" saved without her knowing, then "again", also after midnight in the
+  // next day's file. Result without it: her last choice is dropped, or the answer counts twice.
+  it('reads two choices for one answer as the last of them, at the first time, and names both lines', () => {
+    const next = {
+      path: '.olea/reviews/2026-08-11.laptop.jsonl',
+      content: `${line('a', { timestamp: '2026-08-11T00:00:05.000Z', rating: 'again' })}\n`,
+    };
+    for (const files of [
+      [laptop(line('a'), line('b')), next],
+      [next, laptop(line('a'), line('b'))],
+    ]) {
+      const reading = readReviewLogContents(files);
+      expect(ids(reading)).toEqual(['a', 'b']);
+      expect(reading.records[0]).toMatchObject({ rating: 'again', timestamp: AT });
+      expect(reading.invalidLines).toEqual([]);
+      expect(reading.conflicts.map(({ lines }) => lines.length)).toEqual([2]);
+    }
+  });
+
+  // PROTECTION. Input: two entries under one id and one time that contradict each other.
   // Result without it: she is told one of them, whichever file was read first.
   it('counts neither of two entries that contradict each other, reports both, and keeps the rest', () => {
     const files = [laptop(line('a'), line('b')), phone(line('c'), line('a', { rating: 'again' }))];
