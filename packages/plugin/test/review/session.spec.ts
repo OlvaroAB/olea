@@ -2402,7 +2402,7 @@ describe('[D-455]/[D-456] presentation-time check: could-not-check (ol-egov.141.
     const vm = session.getViewModel();
     expect(vm.phase).toBe('mcq-open');
     expect(JSON.stringify(vm)).toContain('inst-c');
-    expect(check).toHaveBeenCalledWith('inst-b');
+    expect(check).toHaveBeenCalledWith('inst-b', expect.any(Function));
     expect(WITHHELD_CHECK_FAILED_NOTICE).not.toMatch(/has changed|answer/);
   });
 

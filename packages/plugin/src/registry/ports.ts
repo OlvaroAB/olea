@@ -75,6 +75,8 @@ export function createVaultPruneInstrumentPort(
         timestamp: isoWithLocalOffset(now()),
         instrumentId: instrument.instrumentId,
         conceptIds: [...instrument.conceptIds],
+        // `[D-345]`: Withdraw is her action with no defect found. A restore carries no reason.
+        ...(kind === 'suspend' ? { reason: 'own-choice' as const } : {}),
       },
       { deviceId },
     );

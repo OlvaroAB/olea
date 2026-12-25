@@ -12,6 +12,7 @@ import type {
   McqMisconceptionProvenance,
   Rating,
   SelectionContextV4,
+  SuspensionReason,
 } from 'olea-contracts';
 import type { MisconceptionResolutionEvidenceEvent, VaultSource } from 'olea-core';
 // The belief stamp is built through core's barrel, never a deep import: this
@@ -68,6 +69,11 @@ export interface RecordReviewInput {
    * structural, not a discipline this port has to remember.
    */
   readonly supportLevel?: SupportLevelPresentation;
+  /**
+   * `[D-358]`: the digest of the cited passage as verified when this question was shown.
+   * Absent means unknown, and writes no field.
+   */
+  readonly presentedPassageDigest?: string;
   /**
    * F5.3a / C5.11's scheduling observation (`[D-087]`, widened kind-general
    * by `[D-185]`, `ol-0r92.41`) — the caller's RAW decision about whether
@@ -332,6 +338,10 @@ export function createVaultReviewLogPort(
           // `[D-395]` condition 5: merged verbatim, only when the caller's
           // item carried one — see `RecordReviewInput.compositionId`'s doc.
           ...(input.compositionId !== undefined ? { compositionId: input.compositionId } : {}),
+          // `[D-358]`: the revision she was shown, when a check read it.
+          ...(input.presentedPassageDigest !== undefined
+            ? { presentedPassageDigest: input.presentedPassageDigest }
+            : {}),
           // F4.11: a RAW candidate — `appendReviewLogRecord` itself is what
           // keeps it only on the instrument's first ordinary review. See
           // `practiceOriginCandidate` and this function's own doc.
@@ -386,7 +396,15 @@ export function createVaultReviewLogPort(
  * is unsuspended.
  */
 export interface SuspendPort {
-  suspend(instrumentId: string, conceptIds: readonly string[]): Promise<void>;
+  /**
+   * `reason` is why it stopped standing (`[D-345]`). Omitted means unknown and writes no field;
+   * it is never defaulted to her own choice.
+   */
+  suspend(
+    instrumentId: string,
+    conceptIds: readonly string[],
+    reason?: SuspensionReason,
+  ): Promise<void>;
 }
 
 /**
@@ -418,7 +436,7 @@ export function createVaultSuspendPort(
   now: () => Date = () => new Date(),
 ): SuspendPort {
   return {
-    async suspend(instrumentId, conceptIds) {
+    async suspend(instrumentId, conceptIds, reason) {
       await appendSuspendRecord(
         vault,
         {
@@ -426,6 +444,7 @@ export function createVaultSuspendPort(
           timestamp: isoWithLocalOffset(now()),
           instrumentId,
           conceptIds: [...conceptIds],
+          ...(reason !== undefined ? { reason } : {}),
         },
         { deviceId },
       );

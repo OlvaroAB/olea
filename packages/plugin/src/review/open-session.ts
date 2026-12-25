@@ -1789,8 +1789,11 @@ export function sourceCheckAtPresentation(
   readSuspended?: () => Promise<ReadonlySet<string>>,
   currentPassage?: CurrentPassageReader,
   inputNotes?: InputNotesAtPresentation,
-): (instrumentId: string) => Promise<'clear' | 'check-failed' | 'suspended'> {
-  return async (instrumentId) => {
+): (
+  instrumentId: string,
+  onPassageVerified?: (passageDigest: string) => void,
+) => Promise<'clear' | 'check-failed' | 'suspended'> {
+  return async (instrumentId, onPassageVerified) => {
     if (readSuspended !== undefined && (await readSuspended()).has(instrumentId)) {
       return 'suspended';
     }
@@ -1801,6 +1804,10 @@ export function sourceCheckAtPresentation(
     // A lecture-transcript anchor that read as it holds: its reading decides the transcript, and
     // changed bytes alone never withhold (below).
     let transcriptCleared = false;
+    // `[D-358]`: the anchored passage's digest, kept only where its passage was read and matched
+    // here; reported only if every later check also reads clear. A transcript anchor or a
+    // whole-note citation reports none (unknown).
+    let verifiedDigest: string | undefined;
     if (store !== undefined) {
       const anchor = (await store.loadAll()).get(instrumentId);
       if (anchor !== undefined) {
@@ -1827,6 +1834,7 @@ export function sourceCheckAtPresentation(
             if (!(await citedPassageUnchanged(instrumentId, anchor, currentPassage))) {
               return 'check-failed';
             }
+            verifiedDigest = anchor.passageDigest;
           } else {
             transcriptCleared = true;
           }
@@ -1850,9 +1858,9 @@ export function sourceCheckAtPresentation(
     // `ol-egov.141.89.5.73` ([D-515]): last, after every check above, and whether or not a store
     // is supplied. Nothing is cached: one sidecar read and one file read per presentation.
     if (currentPassage === undefined) return 'clear';
-    return (await nonMarkdownSourceUnchanged(instrumentId, currentPassage))
-      ? 'clear'
-      : 'check-failed';
+    if (!(await nonMarkdownSourceUnchanged(instrumentId, currentPassage))) return 'check-failed';
+    if (verifiedDigest !== undefined) onPassageVerified?.(verifiedDigest);
+    return 'clear';
   };
 }
 
