@@ -459,11 +459,31 @@ async function appendEntryLineUnlessPresent<T>(
     if (found !== undefined) return found;
     const needsSeparator = text.length > 0 && !text.endsWith('\n');
     const prefix = needsSeparator ? `${text}\n` : text;
-    await vault.write(path, prefix + line);
+    try {
+      await vault.write(path, prefix + line);
+    } catch (error) {
+      if (!(await holdsText(vault, path, prefix + line))) throw error;
+    }
     return undefined;
   });
 
   return { path, existing };
+}
+
+/**
+ * Whether the file at `path` holds exactly `text`: what a write that reported an error has to be
+ * asked, since a synced folder can report one after the text has landed.
+ *
+ * PROTECTION. Input: a line that reached the file under a write reported as failed. Result without
+ * it: the screen stays where it was, she answers again, and one of her two answers goes unheard.
+ * A file that cannot be read answers `false`: nobody then knows that the line stands.
+ */
+async function holdsText(vault: VaultSource, path: VaultPath, text: string): Promise<boolean> {
+  try {
+    return (await vault.read(path)) === text;
+  } catch {
+    return false;
+  }
 }
 
 /**

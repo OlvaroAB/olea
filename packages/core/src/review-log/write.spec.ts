@@ -240,6 +240,74 @@ describe('appendReviewLogRecord', () => {
     });
   });
 
+  describe('a save that reports an error (ol-egov.141.89.122.213.202.52)', () => {
+    const path = reviewLogPath('2026-08-10', 'desktop');
+
+    /** A vault whose writes throw, each after leaving in the file what `leaves` makes of the text. */
+    function throwing(leaves: (text: string) => string | null, readable = true) {
+      const source = new FolderSource(tempRoot);
+      let failed = false;
+      return Object.assign(Object.create(source) as FolderSource, {
+        async read(at: string) {
+          if (failed && !readable) throw new Error('file is held');
+          return source.read(at);
+        },
+        async write(at: string, text: string) {
+          failed = true;
+          const left = leaves(text);
+          if (left !== null) await source.write(at, left);
+          throw new Error('disk said no');
+        },
+      });
+    }
+
+    // PROTECTION. Input: a write that reached the file and was reported as failed. Result without
+    // it: the screen stays, she answers again, and that choice is dropped or counted as a second.
+    it('is a save when the line stands in the file', async () => {
+      const { record } = await appendReviewLogRecord(
+        throwing((text) => text),
+        baseInput(),
+        {
+          deviceId: 'desktop',
+        },
+      );
+      expect(parseReviewLog(await readFile(join(tempRoot, path), 'utf8')).records).toEqual([
+        record,
+      ]);
+    });
+
+    // PROTECTION. Input: a write that failed, or got half way, or a file nobody can look into.
+    // Result without it: she is moved on from an answer that is not in her log.
+    it('is a failure when the line is not there, is cut off, or cannot be looked for', async () => {
+      const options = { deviceId: 'desktop' };
+      for (const vault of [
+        throwing(() => null),
+        throwing((text) => text.slice(0, -20)),
+        throwing((text) => text, false),
+      ]) {
+        await expect(appendReviewLogRecord(vault, baseInput(), options)).rejects.toThrow(
+          'disk said no',
+        );
+      }
+    });
+
+    it('is a save for a question set aside too', async () => {
+      const { record } = await appendSuspendRecord(
+        throwing((text) => text),
+        {
+          kind: 'suspend',
+          timestamp: '2026-08-10T09:00:00-04:00',
+          instrumentId: 'qa:imbrication:1',
+          conceptIds: ['imbrication'],
+        },
+        { deviceId: 'desktop' },
+      );
+      expect(parseReviewLog(await readFile(join(tempRoot, path), 'utf8')).records).toEqual([
+        record,
+      ]);
+    });
+  });
+
   it('validates before writing: a schema-invalid record throws and nothing is written', async () => {
     const source = new FolderSource(tempRoot);
     const invalid = {
