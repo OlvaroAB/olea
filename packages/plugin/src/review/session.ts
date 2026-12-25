@@ -666,23 +666,27 @@ export class ReviewSession {
    */
   private readonly contestedGrades = new Set<string>();
   /**
-   * Row 48 (`ol-egov.141.89.9.74`): the event id the CURRENT item's review will
-   * be written with, minted at the moment she contests its grade — before that
-   * review exists — so the dispute can name it. `contestGrade` sets it and
-   * hands it to the contest record; `mcqNext` hands the same id to the review
-   * write, which is the only writer of the record it names; `logAndAdvance`
-   * clears it once that write has succeeded (the id is used by at most one
-   * write). `null` whenever no contest is pending on this item, which is every
-   * review that was not contested first — those mint their own id at the write,
-   * exactly as before.
+   * The event id of the answer she is giving now (Row 48,
+   * `ol-egov.141.89.9.74`; `ol-egov.141.89.122.213.202.68`): minted when it is
+   * first needed, which is when she contests the grade or, if she does not,
+   * when the answer is written. The contest names the review by it, and every
+   * attempt to write the answer carries it, so an answer tapped again after a
+   * write that failed is known for the same answer and stands in her log once.
    *
-   * Keyed to the item it was minted for and dropped by `presentCurrent`, so an
-   * item she suspends or rejects after contesting (a review never written)
+   * Dropped by `presentCurrent` and nowhere else: it belongs to one showing of
+   * one item, whatever id that item's instrument goes by (first-sight stamping
+   * changes it at the write). An item she suspends or rejects after contesting
    * leaves nothing behind for the next item to pick up: the dispute then names
    * an id no review carries, which every reader treats as unconfirmed and never
    * guesses at.
    */
-  private pendingReview: { readonly instrumentId: string; readonly eventId: string } | null = null;
+  private reviewEventId: string | null = null;
+  /**
+   * The instrument id that answer is written under, once first-sight stamping
+   * has been asked for it. Lives and ends with {@link reviewEventId}: every
+   * attempt to write one answer names one instrument.
+   */
+  private lastingInstrumentId: Promise<string> | null = null;
 
   private reviewedCount = 0;
   private readonly courseCodesSeen = new Set<string>();
@@ -870,9 +874,10 @@ export class ReviewSession {
    */
   async rate(rating: Rating): Promise<void> {
     if (this.phase !== 'reveal') return;
+    const reviewEventId = this.eventIdOfThisAnswer();
     const item = await this.resolveDraftAt(this.index, 'accepted', true);
     if (item === null) return;
-    await this.logAndAdvance(item, rating, false);
+    await this.logAndAdvance(item, reviewEventId, rating, false);
   }
 
   /**
@@ -972,7 +977,7 @@ export class ReviewSession {
    *
    * **The dispute names its review (row 48, `ol-egov.141.89.9.74`).** The
    * review this answer becomes is written by `mcqNext`, after this method
-   * returns, so its event id is minted here (`reserveReviewEventId`), written
+   * returns, so its event id is minted here (`eventIdOfThisAnswer`), written
    * onto the dispute as `reviewId`, and handed to that later write, which lands
    * the review under exactly that id. Nothing is written earlier and the
    * review's content is unchanged: only the id is decided sooner. If no review
@@ -1019,7 +1024,7 @@ export class ReviewSession {
     // `mcqNext`, so its event id is minted HERE and named by both writes — the
     // dispute below and, later, the review itself. Reused when a contest that
     // failed to record is tapped again, so a retry names the same review.
-    const reviewEventId = this.reserveReviewEventId(instrument.instrumentId);
+    const reviewEventId = this.eventIdOfThisAnswer();
 
     const dispute = await port.contestGrade({
       instrumentId: instrument.instrumentId,
@@ -1055,6 +1060,7 @@ export class ReviewSession {
    */
   async mcqNext(): Promise<void> {
     if (this.phase !== 'mcq-answered') return;
+    const reviewEventId = this.eventIdOfThisAnswer();
     const item = await this.resolveDraftAt(this.index, 'accepted', true);
     if (item === null) return;
     const instrument = this.requireMcq(item);
@@ -1064,34 +1070,30 @@ export class ReviewSession {
       instrument,
       this.mcqSelectedIndex,
     );
-    // Row 48: the id minted when she contested this answer, if she did — the
-    // review is written with it, so the dispute's name resolves to this record.
-    const reviewEventId =
-      this.pendingReview?.instrumentId === instrument.instrumentId
-        ? this.pendingReview.eventId
-        : undefined;
     await this.logAndAdvance(
       item,
+      reviewEventId,
       rating,
       this.wasUnsure,
       correctness,
       misconceptionDistractor,
-      reviewEventId,
     );
   }
 
   /**
-   * The event id this item's review will carry, minted once per contested
-   * answer: the one already reserved for `instrumentId` when a contest is being
-   * retried, otherwise a fresh one. `globalThis.crypto.randomUUID()` is exactly
-   * what `appendReviewLogRecord` itself mints with when nobody names an id, so
-   * a pre-minted id is indistinguishable in shape from one minted at the write.
+   * The event id of the answer she is giving now, minted the first time it is
+   * asked for ({@link reviewEventId}). `globalThis.crypto.randomUUID()` is
+   * exactly what `appendReviewLogRecord` itself mints with when nobody names an
+   * id, so the record looks the same either way.
+   *
+   * PROTECTION. Input: `rate` or `mcqNext` runs again for one answer, because a
+   * write in it failed or because she tapped twice; each takes the id before it
+   * waits for anything. Result without it: each run writes the answer under an
+   * id of its own, and one answer is counted and scheduled twice.
    */
-  private reserveReviewEventId(instrumentId: string): string {
-    if (this.pendingReview?.instrumentId === instrumentId) return this.pendingReview.eventId;
-    const eventId = globalThis.crypto.randomUUID();
-    this.pendingReview = { instrumentId, eventId };
-    return eventId;
+  private eventIdOfThisAnswer(): string {
+    this.reviewEventId ??= globalThis.crypto.randomUUID();
+    return this.reviewEventId;
   }
 
   async suspend(): Promise<void> {
@@ -1561,6 +1563,8 @@ export class ReviewSession {
   }
 
   private async presentCurrent(): Promise<void> {
+    this.reviewEventId = null;
+    this.lastingInstrumentId = null;
     if (this.index >= this.items.length) {
       this.phase = this.startedWithItems || this.reviewedCount > 0 ? 'complete' : 'empty';
       return;
@@ -1625,7 +1629,6 @@ export class ReviewSession {
     this.mcqSelectedIndex = null;
     this.wasUnsure = false;
     this.mcqIntervalLabel = '';
-    this.pendingReview = null;
     this.presentedAtMs = this.deps.clock.now().getTime();
     this.phase = item.instrument.type === 'mcq' ? 'mcq-open' : 'front';
   }
@@ -1642,7 +1645,21 @@ export class ReviewSession {
    */
   private async stampOnFirstSight(item: ReviewQueueItem): Promise<ReviewQueueItem> {
     if (this.deps.stampOnFirstSight === undefined) return item;
-    const { instrumentId } = await this.deps.stampOnFirstSight(item.instrument.instrumentId);
+    // PROTECTION. Input: one answer written in two tries, or tapped twice, where
+    // the port gives the lasting id to one of them and the old id to the other.
+    // Result without asking once: the second try names another instrument under
+    // the same event id, is refused, and she cannot get past the item. An ask
+    // that throws is forgotten, so the next try asks again.
+    this.lastingInstrumentId ??= this.deps
+      .stampOnFirstSight(item.instrument.instrumentId)
+      .then((result) => result.instrumentId);
+    let instrumentId: string;
+    try {
+      instrumentId = await this.lastingInstrumentId;
+    } catch (error) {
+      this.lastingInstrumentId = null;
+      throw error;
+    }
     if (instrumentId === item.instrument.instrumentId) return item;
     const resolved: ReviewQueueItem = {
       ...item,
@@ -1654,11 +1671,11 @@ export class ReviewSession {
 
   private async logAndAdvance(
     item: ReviewQueueItem,
+    reviewEventId: string,
     rating: Rating,
     wasUnsure: boolean,
     correctness?: McqCorrectness,
     misconceptionDistractor?: McqMisconceptionProvenance,
-    reviewEventId?: string,
   ): Promise<void> {
     // Stamped BEFORE the review-log write or the scheduler call below, so a
     // marker minted this exact moment is what both of them key on — never
@@ -1778,16 +1795,10 @@ export class ReviewSession {
       // Conditional spread, same `exactOptionalPropertyTypes` discipline as
       // `supportLevel` above.
       ...(stamped.compositionId !== undefined ? { compositionId: stamped.compositionId } : {}),
-      // Row 48: the id a contest on this answer already named, when there was
-      // one — the review lands under exactly that id and its content is what it
-      // would have been without it. Absent for every review nobody contested
-      // first, which mints its own id at the write as before.
-      ...(reviewEventId !== undefined ? { reviewEventId } : {}),
+      // Row 48: the id a contest on this answer already names, if she contested
+      // it, and the id a second attempt at this write is recognised by.
+      reviewEventId,
     });
-    // Written: the id has done its one job. (A write that threw never reaches
-    // here, so a retry of `mcqNext` writes the review under the SAME id the
-    // dispute already names.)
-    if (reviewEventId !== undefined) this.pendingReview = null;
 
     // Called directly (rather than through `previewSingleInterval`) because
     // F2.12 needs the resulting `SchedulerState.lapses` this same call

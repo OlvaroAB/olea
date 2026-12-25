@@ -122,8 +122,23 @@ export interface AppendReviewLogOptions {
   readonly generateEventId?: () => string;
 }
 
+/** {@link appendReviewLogRecord}'s options: what every append takes, plus what makes a named review safe to write again. */
+export interface AppendReviewOptions extends AppendReviewLogOptions {
+  /**
+   * Her log as the caller has just read it, when it names the review's id
+   * itself (`generateEventId`): a review already there under that id is
+   * returned and nothing is written. The day file is checked either way; this
+   * is what finds an answer written before midnight and tried again after it.
+   */
+  readonly loggedEntries?: readonly ReviewLogEntry[];
+}
+
 export interface AppendReviewLogResult {
-  /** The full, validated record actually written (schemaVersion and eventId included). */
+  /**
+   * The full, validated record the log holds for this review (schemaVersion
+   * and eventId included): the one just written, or, when the log already held
+   * a review under the id the caller named, that one as it was written.
+   */
   readonly record: ReviewLogRecord;
   /** The vault path it was appended to. */
   readonly path: VaultPath;
@@ -217,7 +232,7 @@ export interface AppendMisconceptionObservedOptions extends AppendReviewLogOptio
 }
 
 export interface AppendMisconceptionObservedLogResult {
-  /** The full, validated record actually written (schemaVersion, eventId and misconceptionId included). */
+  /** The full, validated record the log holds for this pick (schemaVersion, eventId and misconceptionId included). */
   readonly record: MisconceptionObservedLogRecord;
   /** The vault path it was appended to. */
   readonly path: VaultPath;
@@ -421,8 +436,9 @@ async function appendEntryLine(
 
 /**
  * {@link appendEntryLine}'s one implementation, with one addition for a writer
- * that is idempotent on something other than `eventId` (the practice
- * explanation, on its attempt, `[D-614]`): `findExisting` reads the day file's
+ * that may be asked to write one thing twice (the practice explanation, on its
+ * attempt, `[D-614]`; a review, on an id its caller named; the misconception
+ * entry of a wrong pick, on its review): `findExisting` reads the day file's
  * current text inside the same queued task, and when it finds an existing
  * record nothing is appended and that record is returned. Every other writer
  * passes a `findExisting` that finds nothing without parsing the text, so its
@@ -451,7 +467,35 @@ async function appendEntryLineUnlessPresent<T>(
 }
 
 /**
+ * The review `entries` already holds under `record`'s id, or `undefined`.
+ *
+ * Throws when the id stands on something else (another kind of event, or a
+ * review of another instrument): writing would put two different entries under
+ * one id, and returning it would lose this answer without a word.
+ */
+function reviewUnderSameId(
+  entries: readonly ReviewLogEntry[],
+  record: ReviewLogRecord,
+): ReviewLogRecord | undefined {
+  const existing = entries.find((entry) => entry.eventId === record.eventId);
+  if (existing === undefined) return undefined;
+  if (existing.kind !== 'review' || existing.instrumentId !== record.instrumentId) {
+    throw new Error(
+      `appendReviewLogRecord: eventId ${JSON.stringify(record.eventId)} already names another event`,
+    );
+  }
+  return existing;
+}
+
+/**
  * Validates, stamps, and append-only-writes one review-log record.
+ *
+ * **Idempotent on an id the caller names.** A caller that hands in the id
+ * (`generateEventId`) can ask again after a failure it cannot see into: if her
+ * log already holds a review of this instrument under that id, nothing is
+ * written and that review is returned as it stands. The knowledge model's
+ * "Recorded learning evidence" ([D-824]): capture repeats idempotently by
+ * event identity, and the original event keeps its position.
  *
  * Throws — before any write — if the fully-stamped record fails the frozen
  * schema. This is the one guard standing between a future caller bug (a
@@ -504,7 +548,7 @@ async function appendEntryLineUnlessPresent<T>(
 export async function appendReviewLogRecord(
   vault: VaultSource,
   input: ReviewLogRecordInput,
-  options: AppendReviewLogOptions,
+  options: AppendReviewOptions,
 ): Promise<AppendReviewLogResult> {
   const generateEventId = options.generateEventId ?? defaultGenerateEventId;
 
@@ -544,9 +588,28 @@ export async function appendReviewLogRecord(
         '([D-386]); write the verdict to explainBackCorrectness with its own stamp',
     );
   }
-  const path = await appendEntryLine(vault, record, options.deviceId);
+  // PROTECTION. Input: the same answer handed in again under the id it was
+  // written with, because the write after it failed, or because Next was tapped
+  // twice. Result without it: the answer stands in her log twice.
+  const logged = reviewUnderSameId(options.loggedEntries ?? [], record);
+  if (logged !== undefined) {
+    return {
+      record: logged,
+      path: reviewLogPath(localDateOf(logged.timestamp), options.deviceId),
+    };
+  }
+  const { path, existing } = await appendEntryLineUnlessPresent(
+    vault,
+    record,
+    options.deviceId,
+    (text) => {
+      if (!text.includes(JSON.stringify(record.eventId))) return undefined;
+      const { records, disputes } = parseReviewLog(text);
+      return reviewUnderSameId([...records, ...disputes], record);
+    },
+  );
 
-  return { record, path };
+  return { record: existing ?? record, path };
 }
 
 /**
@@ -869,6 +932,10 @@ export async function appendExplainBackOfferRecord(
  * misconception across records is `ol-pjs7`'s aggregation, a read-time
  * projection concern this writer does not implement or anticipate.
  *
+ * **One per review.** A review is one pick, so when the day file already holds
+ * an entry for `reviewEventId`, nothing is written and that entry is returned.
+ * The caller dates it as it dated the review, so both stand in one file.
+ *
  * **Reachability.** Called from `packages/plugin/src/review/ports.ts`'s
  * `createVaultReviewLogPort.recordReview`, immediately after the paired
  * review record's own append (whose `eventId` becomes this record's
@@ -906,9 +973,20 @@ export async function appendMisconceptionObservedRecord(
     );
   }
   const record = parsed.data;
-  const path = await appendEntryLine(vault, record, options.deviceId);
+  // PROTECTION. Input: the review's second entry asked for again. Result
+  // without it: one wrong pick counts as having happened twice.
+  const { path, existing } = await appendEntryLineUnlessPresent(
+    vault,
+    record,
+    options.deviceId,
+    (text) =>
+      parseReviewLog(text).records.find(
+        (entry): entry is MisconceptionObservedLogRecord =>
+          entry.kind === 'misconception-observed' && entry.reviewEventId === record.reviewEventId,
+      ),
+  );
 
-  return { record, path };
+  return { record: existing ?? record, path };
 }
 
 /**

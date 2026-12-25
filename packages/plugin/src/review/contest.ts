@@ -65,7 +65,7 @@ export interface GradeContestPort {
    * omits it, and the record carries none. **The one production caller
    * supplies it:** `ReviewSession.contestGrade` (`./session.ts`) contests an
    * answered quiz item before that item's review event exists, so it
-   * pre-mints the review's event id (`reserveReviewEventId`), passes it here
+   * pre-mints the review's event id (`eventIdOfThisAnswer`), passes it here
    * as `reviewId`, and hands the same id to the later review write, which
    * lands under exactly that id (row 48, `ol-egov.141.89.9.74`).
    */
