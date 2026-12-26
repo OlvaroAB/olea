@@ -26,7 +26,7 @@ import {
 } from './tasks.js';
 
 describe('the closed task-id catalogue', () => {
-  it('is exactly these twenty-six ids, spelled exactly this way', () => {
+  it('is exactly these twenty-eight ids, spelled exactly this way', () => {
     // Golden list. Changing it is a contract change: it must move together with
     // the Worker's prompt directory names and be recorded on the owning bead.
     expect(ALL_TASK_IDS).toEqual([
@@ -42,6 +42,7 @@ describe('the closed task-id catalogue', () => {
       'explain-why.generate.v1',
       'grounding.judge.v1',
       'grounding.judge.v2',
+      'item-validation.judge.v1',
       'materiality.judge.v1',
       'misconception.resolve.v1',
       'oracle.rank.v1',
@@ -165,7 +166,10 @@ describe('the closed task-id catalogue', () => {
     //
     // `slide-correction.judge.v1` (`[D-625]`, `ol-zjke`) is one more W6 judgment: a verdict over a
     // transcript sentence and the linked deck's instruments, no generation. See its doc comment.
-    expect(ALL_TASK_IDS).toHaveLength(27);
+    //
+    // `item-validation.judge.v1` (F2.23) is one more W6 judgment: a verdict over one practice
+    // question and the passage it cites, no generation. See its doc comment.
+    expect(ALL_TASK_IDS).toHaveLength(28);
   });
 
   it('follows <domain>.<verb>.v<N> without exception', () => {

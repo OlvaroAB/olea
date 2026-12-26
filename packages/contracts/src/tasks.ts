@@ -189,6 +189,12 @@ export const TASK_IDS = {
    */
   SLIDE_CORRECTION_JUDGE: 'slide-correction.judge.v1',
   /**
+   * W6 · Slot J — F2.23's item check (additive within the current contract version): does one
+   * practice question, its options and its keyed answer stand up against the passage it cites?
+   * Transient, never persisted (D-005). No client caller yet.
+   */
+  ITEM_VALIDATION_JUDGE: 'item-validation.judge.v1',
+  /**
    * W4 · Slot G — examiner-declared scope (Outcome) extraction and a past
    * paper's own structure (sections, item counts, marks, question forms),
    * one task id for both of component register row 1.1b's named outputs
